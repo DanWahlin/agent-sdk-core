@@ -30,6 +30,7 @@ export interface SafeChildEnvironmentOptions {
   prefixes: string[];
   extraEnv?: NodeJS.ProcessEnv;
   overrides?: NodeJS.ProcessEnv;
+  inheritProcessEnv?: boolean;
 }
 
 export function createSafeChildEnvironment(options: SafeChildEnvironmentOptions): NodeJS.ProcessEnv {
@@ -41,7 +42,9 @@ export function createSafeChildEnvironment(options: SafeChildEnvironmentOptions)
     }
   };
 
-  for (const entry of Object.entries(process.env)) copyAllowed(entry);
+  if (options.inheritProcessEnv !== false) {
+    for (const entry of Object.entries(process.env)) copyAllowed(entry);
+  }
   for (const entry of Object.entries(options.extraEnv ?? {})) copyAllowed(entry);
   for (const entry of Object.entries(options.overrides ?? {})) {
     const [key, value] = entry;

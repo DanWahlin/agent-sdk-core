@@ -4,6 +4,7 @@ import { CopilotProvider } from '../dist/providers/copilot.js';
 import { ClaudeProvider } from '../dist/providers/claude.js';
 import { CodexProvider } from '../dist/providers/codex.js';
 import { OpenCodeProvider } from '../dist/providers/opencode.js';
+import { GrokProvider } from '../dist/providers/grok.js';
 import { detectAgents } from '../dist/providers/detection.js';
 import type { AgentEvent } from '../src/types/events.ts';
 import type { AgentProvider } from '../src/types/providers.ts';
@@ -16,6 +17,7 @@ const copilotAvailable = isLiveProviderEnabled('COPILOT_E2E', 'copilot');
 const claudeAvailable = isLiveProviderEnabled('CLAUDE_E2E', 'claude');
 const codexAvailable = isLiveProviderEnabled('CODEX_E2E', 'codex');
 const opencodeAvailable = isLiveProviderEnabled('OPENCODE_E2E', 'opencode');
+const grokAvailable = isLiveProviderEnabled('GROK_E2E', 'grok');
 
 function isLiveProviderEnabled(envVar: string, agentName: string): boolean {
   if (process.env[envVar] !== '1') return false;
@@ -186,3 +188,4 @@ providerE2eSuite('CopilotProvider', () => new CopilotProvider(), copilotAvailabl
 providerE2eSuite('ClaudeProvider', () => new ClaudeProvider(), claudeAvailable);
 providerE2eSuite('CodexProvider', () => new CodexProvider(), codexAvailable);
 providerE2eSuite('OpenCodeProvider', () => new OpenCodeProvider(), opencodeAvailable);
+providerE2eSuite('GrokProvider', () => new GrokProvider(), grokAvailable);

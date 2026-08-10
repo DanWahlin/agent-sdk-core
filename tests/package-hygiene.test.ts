@@ -68,6 +68,7 @@ describe('package hygiene', () => {
     const ws = await import('../src/ws/index.ts');
 
     assert.equal(typeof root.OpenClawProvider, 'function');
+    assert.equal(typeof root.GrokProvider, 'function');
     assert.equal(typeof providers.OpenClawGatewayProvider, 'function');
     assert.equal(typeof ws.WSClient, 'function');
   });

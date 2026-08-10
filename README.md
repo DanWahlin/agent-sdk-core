@@ -6,7 +6,7 @@
 
 ## What is agent-sdk-core?
 
-A shared TypeScript package that provides a unified interface for working with AI coding agent SDKs — GitHub Copilot, Claude Code, OpenAI Codex, OpenCode, Hermes Agent, and OpenClaw. Instead of writing separate integration code for each SDK in every project, this package gives you one consistent API for creating agent sessions, streaming events, and managing connections.
+A shared TypeScript package that provides a unified interface for working with AI coding agent SDKs — GitHub Copilot, Claude Code, OpenAI Codex, OpenCode, Hermes Agent, OpenClaw, and Grok. Instead of writing separate integration code for each SDK in every project, this package gives you one consistent API for creating agent sessions, streaming events, and managing connections.
 
 ## Why use it?
 
@@ -17,6 +17,7 @@ Each AI coding agent SDK has its own API patterns:
 - **OpenCode** uses an HTTP client/server model with REST sessions + SSE event streaming
 - **Hermes Agent** uses the Agent Client Protocol over a spawned Hermes ACP process
 - **OpenClaw** uses the Agent Client Protocol over `openclaw acp`; the direct Gateway WebSocket provider remains available as `OpenClawGatewayProvider`
+- **Grok** uses the Agent Client Protocol over `grok agent --model <model> stdio`
 
 This package normalizes all providers into a single `AgentProvider` / `AgentSession` interface with a unified `AgentEvent` stream. You write your event handling once, and it works with any agent.
 
@@ -26,10 +27,10 @@ Currently used by three projects: [copilot-kanban-agent](https://github.com/DanW
 
 ## Features
 
-- **Unified Provider Interface** — Single `AgentProvider`/`AgentSession` API that works across Copilot, Claude Code, Codex, OpenCode, Hermes, and OpenClaw
+- **Unified Provider Interface** — Single `AgentProvider`/`AgentSession` API that works across Copilot, Claude Code, Codex, OpenCode, Hermes, OpenClaw, and Grok
 - **Rich Event Stream** — 11 granular `AgentEvent` types (thinking, output, command, command_output, file_read, file_write, file_edit, tool_call, test_result, error, complete) with metadata for files, diffs, commands, replacement deltas, and test results
 - **Session Resume** — Continue previous agent sessions via `resumeSessionId` (Copilot `resumeSession()`, Codex `resumeThread()`, Claude `resume` option, OpenCode `session.get()`)
-- **Image/Attachment Support** — Pass screenshots, inline binary payloads, and files via a unified `AgentAttachment` type on both `execute()` and `send()` calls. Copilot accepts native blob/file attachments, Claude accepts native image blocks, Codex accepts local image inputs, and Hermes/OpenClaw ACP accept images plus file/blob resources. Config-level attachments merge with first-call per-message attachments.
+- **Image/Attachment Support** — Pass screenshots, inline binary payloads, and files via a unified `AgentAttachment` type on both `execute()` and `send()` calls. Copilot accepts native blob/file attachments, Claude accepts native image blocks, Codex accepts local image inputs, and Hermes/OpenClaw/Grok ACP accept images plus file/blob resources. Config-level attachments merge with first-call per-message attachments.
 - **Middleware Hooks** — Inject `onPreToolUse` (e.g., worktree path rewriting) and `onPermissionRequest` (e.g., tool deny-lists) without modifying provider code
 - **Agent Detection** — `detectAgents()` checks which CLI tools are installed and available on the system
 - **Progress Aggregator** — Batches events over a configurable interval and produces TTS-friendly summaries ("Reading 3 files", "All 5 tests passing")
@@ -43,7 +44,7 @@ Currently used by three projects: [copilot-kanban-agent](https://github.com/DanW
 
 1. **Install the package** and whichever SDK peer dependencies you need (`@github/copilot-sdk`, `@anthropic-ai/claude-agent-sdk`, `@openai/codex-sdk`, `@opencode-ai/sdk`; `ws` is only needed for `OpenClawGatewayProvider`)
 2. **Detect available agents** — call `detectAgents()` at startup to discover which CLIs are installed on the system
-3. **Create a provider** — instantiate `CopilotProvider`, `ClaudeProvider`, `CodexProvider`, `OpenCodeProvider`, `HermesProvider`, or `OpenClawProvider` with optional config, then call `provider.start()`
+3. **Create a provider** — instantiate `CopilotProvider`, `ClaudeProvider`, `CodexProvider`, `OpenCodeProvider`, `HermesProvider`, `OpenClawProvider`, or `GrokProvider` with optional config, then call `provider.start()`
 4. **Create a session** — call `provider.createSession()` with a `contextId`, `workingDirectory`, `systemPrompt`, and an `onEvent` callback that receives the unified `AgentEvent` stream
 5. **Execute a prompt** — call `session.execute(prompt)` which streams events through your callback as the agent works (thinking, file reads/writes, commands, output, etc.)
 6. **Handle events** — your `onEvent` callback receives typed `AgentEvent` objects that you route to your UI — render them in a panel, accumulate as text, broadcast via WebSocket, whatever your app needs
@@ -75,6 +76,9 @@ npm install @opencode-ai/sdk
 
 # For OpenClaw ACP bridge support
 # Requires the `openclaw` CLI on PATH. No extra peer dependency needed.
+
+# For Grok ACP support
+# Requires the `grok` CLI on PATH. No extra peer dependency needed.
 
 # Optional: for direct OpenClaw Gateway WebSocket support via OpenClawGatewayProvider
 npm install ws
@@ -142,7 +146,7 @@ await provider.stop();
 ```
 @codewithdan/agent-sdk-core
 ├── types/          # Event types, provider interfaces, WS message envelope
-├── providers/      # Copilot, Claude, Codex, OpenCode, Hermes, OpenClaw providers + detection + ProgressAggregator
+├── providers/      # Copilot, Claude, Codex, OpenCode, Hermes, OpenClaw, Grok providers + detection + ProgressAggregator
 └── ws/             # WebSocket server and client utilities
 ```
 
@@ -193,7 +197,7 @@ interface AgentEvent {
     file?: string;
     command?: string;
     diff?: string;
-    agentType?: 'copilot' | 'claude' | 'codex' | 'opencode' | 'hermes' | 'openclaw';
+    agentType?: 'copilot' | 'claude' | 'codex' | 'opencode' | 'hermes' | 'openclaw' | 'grok';
     duration?: number;
     error?: string;
     testsPassing?: number;
@@ -281,6 +285,20 @@ Features: Agent Client Protocol integration through `openclaw acp`, session resu
 
 Use `OpenClawGatewayProvider` only when you need direct Gateway protocol features that ACP intentionally hides, such as `chat.history`, signed device identity auth, replacement-delta metadata, or low-level Gateway run-id diagnostics. The Gateway provider remains exported but is no longer the default `OpenClawProvider` path.
 
+### GrokProvider
+
+```typescript
+const provider = new GrokProvider({
+  command: 'grok',     // optional, defaults to GROK_COMMAND, GROK_BIN, or "grok"
+  model: 'grok-4.5',   // optional, defaults to GROK_MODEL or "grok-4.5"
+  env: {               // optional; only safe base, GROK_*, and XAI_* variables are forwarded
+    XAI_API_KEY: process.env.XAI_API_KEY,
+  },
+});
+```
+
+Features: Agent Client Protocol integration through `grok agent --model <model> stdio`, session resume, image/file/blob attachments, fail-closed permission hooks, safe environment forwarding, and process cleanup. Tool permissions are denied unless `onPermissionRequest` explicitly approves them; the provider does not pass Grok's global `--always-approve` flag.
+
 ### Session Config
 
 All providers accept the same `AgentSessionConfig`:
@@ -305,7 +323,7 @@ const session = await provider.createSession({
 });
 ```
 
-For inline binary payloads, pass `type: 'base64_blob'` with any valid MIME type, for example `application/pdf` or `application/octet-stream`. Copilot forwards these as native blobs. Hermes and OpenClaw ACP convert them into embedded ACP resources. Hermes/OpenClaw ACP also accept `type: 'file'` attachments inside the configured working directory and convert them into embedded resources, while `local_image` is converted into an ACP image block.
+For inline binary payloads, pass `type: 'base64_blob'` with any valid MIME type, for example `application/pdf` or `application/octet-stream`. Copilot forwards these as native blobs. Hermes, OpenClaw, and Grok ACP convert them into embedded ACP resources. These ACP providers also accept `type: 'file'` attachments inside the configured working directory and convert them into embedded resources, while `local_image` is converted into an ACP image block.
 
 ## ProgressAggregator
 
@@ -398,6 +416,9 @@ interface WSMessage<T = unknown> {
 | `OPENCLAW_SESSION_KEY` | OpenClaw ACP default | OpenClawProvider via `sessionKey` |
 | `OPENCLAW_DEVICE_ID` / `OPENCLAW_DEVICE_PUBLIC_KEY` / `OPENCLAW_DEVICE_PRIVATE_KEY` / `OPENCLAW_DEVICE_TOKEN` | _(none)_ | OpenClawGatewayProvider signed device auth |
 | `OPENCLAW_AGENT_ID` | _(none)_ | OpenClawGatewayProvider |
+| `GROK_COMMAND` / `GROK_BIN` | `grok` | GrokProvider command override |
+| `GROK_MODEL` | `grok-4.5` | GrokProvider model |
+| `GROK_*` / `XAI_*` | _(none)_ | GrokProvider safe forwarded env |
 
 Model environment variables can also be set via the provider constructor's `model` option. The constructor value takes precedence over the environment variable. For OpenCode, the model must be in `providerID/modelID` format (e.g., `anthropic/claude-sonnet-4-20250514` or `openai/gpt-4o`).
 
@@ -410,7 +431,7 @@ OPENCLAW_LIVE=1 node --import tsx/esm --test tests/openclaw-live.test.ts        
 npm run test:e2e  # live e2e tests against configured providers (requires CLIs/services installed)
 ```
 
-The e2e suite exercises live provider flows such as streaming events, multiple concurrent sessions, session resume, abort, follow-up messages, and clean shutdown where supported.
+The e2e suite exercises live provider flows such as streaming events, multiple concurrent sessions, session resume, abort, follow-up messages, and clean shutdown where supported. Live providers are opt-in; for example, run `GROK_E2E=1 npm run test:e2e` to exercise Grok when its CLI is installed and authenticated.
 
 ## License
 

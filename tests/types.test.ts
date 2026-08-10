@@ -165,7 +165,7 @@ describe('detectAgents', () => {
     const { detectAgents } = await import('../src/providers/detection.ts');
     const agents = await detectAgents();
     assert.ok(Array.isArray(agents));
-    assert.equal(agents.length, 6);
+    assert.equal(agents.length, 7);
     const names = agents.map(a => a.name);
     assert.ok(names.includes('copilot'));
     assert.ok(names.includes('claude'));
@@ -173,6 +173,7 @@ describe('detectAgents', () => {
     assert.ok(names.includes('opencode'));
     assert.ok(names.includes('hermes'));
     assert.ok(names.includes('openclaw'));
+    assert.ok(names.includes('grok'));
     for (const agent of agents) {
       assert.equal(typeof agent.available, 'boolean');
       assert.equal(typeof agent.displayName, 'string');

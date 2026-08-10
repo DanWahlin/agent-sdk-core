@@ -19,14 +19,30 @@ async function checkCLI(command: string): Promise<{ installed: boolean; version?
   }
 }
 
+async function checkGrok(): Promise<{ installed: boolean; authenticated: boolean; version?: string }> {
+  const cli = await checkCLI('grok');
+  if (!cli.installed) return { ...cli, authenticated: false };
+  try {
+    const { stdout, stderr } = await execFileAsync('grok', ['models'], {
+      encoding: 'utf-8',
+      timeout: 10000,
+    });
+    const output = `${stdout}\n${stderr}`;
+    return { ...cli, authenticated: !/not authenticated/i.test(output) };
+  } catch {
+    return { ...cli, authenticated: false };
+  }
+}
+
 export async function detectAgents(): Promise<AgentInfo[]> {
-  const [copilotCheck, claudeCheck, codexCheck, opencodeCheck, hermesCheck, openclawCheck] = await Promise.all([
+  const [copilotCheck, claudeCheck, codexCheck, opencodeCheck, hermesCheck, openclawCheck, grokCheck] = await Promise.all([
     checkCLI('copilot'),
     checkCLI('claude'),
     checkCLI('codex'),
     checkCLI('opencode'),
     checkCLI('hermes'),
     checkCLI('openclaw'),
+    checkGrok(),
   ]);
 
   const agents: AgentInfo[] = [];
@@ -87,6 +103,18 @@ export async function detectAgents(): Promise<AgentInfo[]> {
     available: openclawCheck.installed,
     version: openclawCheck.version,
     reason: openclawCheck.installed ? undefined : 'OpenClaw CLI not found in PATH',
+  });
+
+  agents.push({
+    name: 'grok',
+    displayName: 'Grok',
+    available: grokCheck.installed && grokCheck.authenticated,
+    version: grokCheck.version,
+    reason: !grokCheck.installed
+      ? 'Grok CLI not found in PATH'
+      : grokCheck.authenticated
+        ? undefined
+        : 'Grok CLI installed but not authenticated. Run: grok login --device-auth',
   });
 
   return agents;
