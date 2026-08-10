@@ -44,7 +44,7 @@ function providerE2eSuite(
       const session = await provider.createSession({
         contextId: `e2e-${name}-${Date.now()}`,
         workingDirectory: '/tmp',
-        systemPrompt: 'You are a test assistant. Be extremely brief.',
+        systemPrompt: 'You are a test assistant. Be extremely brief. Respond directly and never use tools.',
         onEvent: (event) => events.push(event),
       });
 
@@ -74,13 +74,13 @@ function providerE2eSuite(
       const session1 = await provider.createSession({
         contextId: 'e2e-multi-1',
         workingDirectory: '/tmp',
-        systemPrompt: 'You are a test assistant. Be extremely brief.',
+        systemPrompt: 'You are a test assistant. Be extremely brief. Respond directly and never use tools.',
         onEvent: (event) => events1.push(event),
       });
       const session2 = await provider.createSession({
         contextId: 'e2e-multi-2',
         workingDirectory: '/tmp',
-        systemPrompt: 'You are a test assistant. Be extremely brief.',
+        systemPrompt: 'You are a test assistant. Be extremely brief. Respond directly and never use tools.',
         onEvent: (event) => events2.push(event),
       });
 
@@ -109,7 +109,7 @@ function providerE2eSuite(
       const session1 = await provider.createSession({
         contextId: 'e2e-resume',
         workingDirectory: '/tmp',
-        systemPrompt: 'You are a test assistant. Be extremely brief.',
+        systemPrompt: 'You are a test assistant. Be extremely brief. Respond directly and never use tools.',
         onEvent: (event) => events.push(event),
       });
       await session1.execute('Remember the word: pineapple');
@@ -120,7 +120,7 @@ function providerE2eSuite(
       const session2 = await provider.createSession({
         contextId: 'e2e-resume-2',
         workingDirectory: '/tmp',
-        systemPrompt: 'You are a test assistant. Be extremely brief.',
+        systemPrompt: 'You are a test assistant. Be extremely brief. Respond directly and never use tools.',
         onEvent: (event) => events.push(event),
         resumeSessionId: savedId!,
       });
@@ -160,7 +160,7 @@ function providerE2eSuite(
       const session = await provider.createSession({
         contextId: 'e2e-followup',
         workingDirectory: '/tmp',
-        systemPrompt: 'You are a test assistant. Be extremely brief.',
+        systemPrompt: 'You are a test assistant. Be extremely brief. Respond directly and never use tools.',
         onEvent: (event) => events.push(event),
       });
 
