@@ -191,7 +191,7 @@ export class ClaudeProvider implements AgentProvider {
             sawResult = true;
             if ('subtype' in message && message.subtype === 'success') {
               if (message.is_error === true) {
-                resultError = typeof message.result === 'string' && message.result.trim() ? message.result : 'claude query failed';
+                resultError = typeof message.result === 'string' && message.result.trim() ? message.result : 'Claude query failed';
               }
               onEvent({
                 id: uuid(), contextId, type: 'complete',
@@ -247,7 +247,7 @@ export class ClaudeProvider implements AgentProvider {
         // With `serializeTurns`, send rejects when the query fails or throws (the lock is
         // released either way); without it send resolves after the error event.
         await withLock(async () => {
-          // A send queued behind a stopped/timed-out turn opens no query.
+          // A send queued behind an aborted turn opens no query.
           if (config.serializeTurns && aborted) throw new Error('Execution aborted');
           let result: AgentResult | undefined;
           try {
@@ -263,8 +263,8 @@ export class ClaudeProvider implements AgentProvider {
             return;
           }
           if (!config.serializeTurns) return;
-          if (result?.status === 'failed') throw new Error(result.error || 'claude query failed');
-          if (!sawResult) throw new Error('claude query failed');
+          if (result?.status === 'failed') throw new Error(result.error || 'Claude query failed');
+          if (!sawResult) throw new Error('Claude query failed');
           if (resultError !== undefined) throw new Error(resultError);
         });
       },

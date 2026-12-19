@@ -39,7 +39,7 @@ export interface AgentSessionConfig {
   /** Optional hooks for middleware injection */
   hooks?: AgentSessionHooks;
   /**
-   * For hosts that wait on each follow-up: `send` rejects when its turn fails (all providers);
+   * For consumers that wait on each follow-up: `send` rejects when its turn fails (all providers);
    * codex and copilot also run one turn at a time, and an abort discards the queued turns.
    */
   serializeTurns?: boolean;

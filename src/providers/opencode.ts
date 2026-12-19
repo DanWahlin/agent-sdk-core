@@ -156,7 +156,7 @@ export class OpenCodeProvider implements AgentProvider {
     }
 
     let isFirstPrompt = true;
-    let abortCount = 0; // Stop/timeout win over a failed `serializeTurns` follow-up
+    let abortCount = 0; // an abort wins over a failed `serializeTurns` follow-up
 
     const agentSession: AgentSession = {
       get sessionId() {

@@ -41,7 +41,7 @@ describe('Claude send with serializeTurns', () => {
     claudeScript = async function* () { yield { type: 'result', subtype: 'error_max_turns', errors: ['too many'] }; };
     await assert.rejects(session.send('a'), /too many/);
     claudeScript = async function* () {};
-    await assert.rejects(session.send('b'), /claude query failed/);
+    await assert.rejects(session.send('b'), /Claude query failed/);
     claudeScript = async function* () { throw new Error('spawn failed'); };
     await assert.rejects(session.send('c'), /spawn failed/);
     claudeScript = async function* () { yield { type: 'result', subtype: 'success' }; };
@@ -110,7 +110,7 @@ describe('Copilot with serializeTurns', () => {
     await two;
     assert.deepEqual(prompts, ['one']);
     await session.destroy();
-    assert.throws(() => session.send('late'), /session is closed/);
+    assert.throws(() => session.send('late'), /Copilot session is closed/);
   });
 });
 

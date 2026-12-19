@@ -232,6 +232,38 @@ export class CodexProvider implements AgentProvider {
       return result;
     }
 
+    // With `serializeTurns` the abort signal also reaches the transport (it stops `codex exec`), and
+    // the turn ends on abort even when the stream never yields again.
+    async function runTurn(input: CodexInput[], signal: AbortSignal): Promise<AgentResult> {
+      if (!config.serializeTurns) {
+        const { events } = await thread.runStreamed(input);
+        return processEvents(events, config.contextId, config.onEvent, signal);
+      }
+      let onAbort = (): void => {};
+      const aborted = new Promise<AgentResult>((resolve) => {
+        onAbort = () => resolve({ status: 'failed', error: 'Execution aborted' });
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      const work = thread.runStreamed(input, { signal })
+        .then(({ events }) => processEvents(events, config.contextId, config.onEvent, signal));
+      work.catch(() => {});
+      try {
+        return await Promise.race([work, aborted]);
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
+
+    function reportError(err: unknown): string {
+      const msg = err instanceof Error ? err.message : String(err);
+      const diag = formatDiagnostic(diagnoseError('codex', msg, config.workingDirectory));
+      config.onEvent({
+        id: uuid(), contextId: config.contextId, type: 'error',
+        content: `Codex SDK error: ${diag}`, timestamp: Date.now(),
+      });
+      return diag;
+    }
+
     const agentSession: AgentSession = {
       get sessionId() {
         return thread.id;
@@ -245,32 +277,29 @@ export class CodexProvider implements AgentProvider {
             `${config.systemPrompt}\n\n${prompt}`,
             merged.length ? merged : undefined,
           );
-          const { events } = await thread.runStreamed(input);
-          return await processEvents(events, config.contextId, config.onEvent, abortController.signal);
+          return await runTurn(input, abortController.signal);
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          const diag = formatDiagnostic(diagnoseError('codex', message, config.workingDirectory));
-          config.onEvent({
-            id: uuid(), contextId: config.contextId, type: 'error',
-            content: `Codex SDK error: ${diag}`, timestamp: Date.now(),
-          });
-          return { status: 'failed', error: diag };
+          return { status: 'failed', error: reportError(err) };
         }
       },
 
       async send(message: string, attachments?: AgentAttachment[]): Promise<void> {
-        abortController = new AbortController();
+        const controller = new AbortController();
+        abortController = controller;
+        let result: AgentResult;
         try {
           const input = await buildInput(message, attachments);
-          const { events } = await thread.runStreamed(input);
-          await processEvents(events, config.contextId, config.onEvent, abortController.signal);
+          result = await runTurn(input, controller.signal);
         } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const diag = formatDiagnostic(diagnoseError('codex', msg, config.workingDirectory));
-          config.onEvent({
-            id: uuid(), contextId: config.contextId, type: 'error',
-            content: `Codex SDK error: ${diag}`, timestamp: Date.now(),
-          });
+          // An aborted turn is not reported as a failure.
+          if (config.serializeTurns && controller.signal.aborted) return;
+          reportError(err);
+          if (config.serializeTurns) throw err;
+          return;
+        }
+        // With `serializeTurns`, a failed turn rejects.
+        if (config.serializeTurns && result.status === 'failed' && !controller.signal.aborted) {
+          throw new Error(result.error || 'Codex turn failed');
         }
       },
 
@@ -296,89 +325,31 @@ export class CodexProvider implements AgentProvider {
 
     if (!config.serializeTurns) return agentSession;
 
-    // With `serializeTurns`: one turn at a time, `send` rejects when its turn fails, and every turn
-    // (running or queued) owns an AbortController, so abort/destroy reach all of them.
-    const turnControllers = new Set<AbortController>();
-    let turnTail: Promise<void> = Promise.resolve();
+    // With `serializeTurns`: one turn at a time; a turn queued before an abort never starts.
+    let turnTail: Promise<unknown> = Promise.resolve();
+    let generation = 0;
     let closed = false;
-    const abortedResult = (): AgentResult => ({ status: 'failed', error: 'Execution aborted' });
-
-    function enqueueTurn<T>(turn: (signal: AbortSignal) => Promise<T>): Promise<T | AgentResult> {
-      const controller = new AbortController();
-      turnControllers.add(controller);
-      const run = turnTail.then((): T | AgentResult | Promise<T> => (controller.signal.aborted ? abortedResult() : turn(controller.signal)));
-      turnTail = run.then(() => {}, () => {}).finally(() => turnControllers.delete(controller));
+    const enqueueTurn = <T>(turn: () => Promise<T>, discarded: T): Promise<T> => {
+      const own = generation;
+      const run = turnTail.then(() => (own === generation ? turn() : discarded));
+      turnTail = run.then(() => {}, () => {});
       return run;
-    }
-
-    function abortTurns(): void {
-      for (const controller of turnControllers) controller.abort();
-    }
-
-    // The signal goes to the transport (it kills `codex exec`); the race ends the turn even when
-    // the stream never yields again.
-    async function runTurn(input: CodexInput[], signal: AbortSignal): Promise<AgentResult> {
-      if (signal.aborted) return abortedResult();
-      let onAbort = (): void => {};
-      const aborted = new Promise<AgentResult>((resolve) => {
-        onAbort = () => resolve(abortedResult());
-        signal.addEventListener('abort', onAbort, { once: true });
-      });
-      const work = (async () => {
-        const { events } = await thread.runStreamed(input, { signal });
-        return processEvents(events, config.contextId, config.onEvent, signal);
-      })();
-      work.catch(() => {});
-      try {
-        return await Promise.race([work, aborted]);
-      } finally {
-        signal.removeEventListener('abort', onAbort);
-      }
-    }
-
-    function reportError(err: unknown): string {
-      const msg = err instanceof Error ? err.message : String(err);
-      const diag = formatDiagnostic(diagnoseError('codex', msg, config.workingDirectory));
-      config.onEvent({
-        id: uuid(), contextId: config.contextId, type: 'error',
-        content: `Codex SDK error: ${diag}`, timestamp: Date.now(),
-      });
-      return diag;
-    }
-
-    const { destroy } = agentSession;
+    };
+    const { execute, send, abort, destroy } = agentSession;
     return Object.assign(agentSession, {
-      execute: (prompt: string, attachments?: AgentAttachment[]): Promise<AgentResult> => enqueueTurn(async (signal) => {
-        try {
-          const merged = [...(config.attachments || []), ...(attachments || [])];
-          const input = await buildInput(`${config.systemPrompt}\n\n${prompt}`, merged.length ? merged : undefined);
-          return await runTurn(input, signal);
-        } catch (err: unknown) {
-          return { status: 'failed' as const, error: reportError(err) };
-        }
-      }),
-      // Not async: a refusal throws before a promise exists, so the caller can reject the message.
-      send: (message: string, attachments?: AgentAttachment[]): Promise<void> => {
+      execute: (...args: Parameters<AgentSession['execute']>) =>
+        enqueueTurn<AgentResult>(() => execute.apply(agentSession, args), { status: 'failed', error: 'Execution aborted' }),
+      send: (...args: Parameters<AgentSession['send']>) => {
         if (closed) throw new Error('Codex session is closed');
-        return enqueueTurn(async (signal) => {
-          let result: AgentResult;
-          try {
-            result = await runTurn(await buildInput(message, attachments), signal);
-          } catch (err: unknown) {
-            // Stop/timeout win over whatever the aborted turn raised.
-            if (signal.aborted) return;
-            reportError(err);
-            throw err;
-          }
-          if (result.status === 'failed' && !signal.aborted) throw new Error(result.error || 'Codex turn failed');
-        }).then(() => {});
+        return enqueueTurn<void>(() => send.apply(agentSession, args), undefined);
       },
-      abort: async (): Promise<void> => {
-        abortTurns();
+      abort: () => {
+        generation++;
+        return abort.call(agentSession);
       },
-      destroy: (): Promise<void> => {
+      destroy: () => {
         closed = true;
-        abortTurns();
+        generation++;
         return destroy.call(agentSession);
       },
     });

@@ -198,7 +198,7 @@ export class CopilotProvider implements AgentProvider {
 
     let unsubscribe: (() => void) | null = null;
     let lastSessionError: string | undefined;
-    let abortCount = 0; // Stop/timeout win over a failed `serializeTurns` follow-up
+    let abortCount = 0; // an abort wins over a failed `serializeTurns` follow-up
 
     /** Convert AgentAttachments to Copilot SDK attachments, using native blobs for inline data. */
     function toCopilotAttachments(
@@ -337,7 +337,7 @@ export class CopilotProvider implements AgentProvider {
       execute: (...args: Parameters<AgentSession['execute']>) =>
         enqueueTurn<AgentResult>(() => execute.apply(agentSession, args), { status: 'failed', error: 'Execution aborted' }),
       send: (...args: Parameters<AgentSession['send']>) => {
-        if (closed) throw new Error('session is closed');
+        if (closed) throw new Error('Copilot session is closed');
         return enqueueTurn<void>(() => send.apply(agentSession, args), undefined);
       },
       abort: () => {
