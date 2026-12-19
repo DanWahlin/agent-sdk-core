@@ -20,6 +20,7 @@ import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
 import { getSafeExtension, isAttachmentSizeValid, isPathWithinBoundary } from './validation.js';
+import { createUsageTracker, type UsageTracker } from './usage.js';
 
 export interface CopilotProviderOptions {
   model?: string;
@@ -245,6 +246,8 @@ export class CopilotProvider implements AgentProvider {
       return sdkAttachments;
     }
 
+    const usage = createUsageTracker(config.onUsage);
+
     const agentSession: AgentSession = {
       get sessionId() {
         return session.sessionId ?? null;
@@ -255,6 +258,7 @@ export class CopilotProvider implements AgentProvider {
 
         unsubscribe = session.on((event: SessionEvent) => {
           mapSessionEvent(config.contextId, event, config.onEvent);
+          if (usage) trackCopilotUsage(usage, event);
           if (event.type === 'session.error') {
             lastSessionError = event.data?.message || 'Unknown session error';
           }
@@ -315,6 +319,28 @@ export class CopilotProvider implements AgentProvider {
     };
 
     return agentSession;
+  }
+}
+
+/**
+ * assistant.usage is one API call (inputTokens counts the cache reads, moved to cacheReadTokens);
+ * session.usage_info is the context window. Its `cost` is a premium-request multiplier, not USD,
+ * so it is not reported.
+ */
+function trackCopilotUsage(usage: UsageTracker, event: SessionEvent): void {
+  if (event.type === 'assistant.usage') {
+    const d = event.data;
+    const cacheRead = d.cacheReadTokens ?? 0;
+    usage.call(d.apiCallId || event.id, {
+      inputTokens: typeof d.inputTokens === 'number' ? Math.max(0, d.inputTokens - cacheRead) : undefined,
+      outputTokens: d.outputTokens, cacheReadTokens: d.cacheReadTokens,
+      cacheWriteTokens: d.cacheWriteTokens, reasoningTokens: d.reasoningTokens,
+    });
+    if (!event.agentId) usage.model(d.model);
+    usage.emit();
+  } else if (event.type === 'session.usage_info') {
+    usage.context(event.data.currentTokens, event.data.tokenLimit);
+    usage.emit();
   }
 }
 

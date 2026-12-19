@@ -13,6 +13,7 @@ import type {
 import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
+import { createUsageTracker, sumTokens, type UsageTracker } from './usage.js';
 
 export interface OpenCodeProviderOptions {
   /** Model in "providerID/modelID" format (e.g., "anthropic/claude-sonnet-4-20250514") */
@@ -122,6 +123,8 @@ export class OpenCodeProvider implements AgentProvider {
       sessionId = created.data.id;
     }
 
+    const usage = createUsageTracker(config.onUsage);
+
     // Subscribe to SSE for real-time events
     let sseStream: AsyncGenerator<OpenCodeEvent> | null = null;
     let sseLoopDone: Promise<void> | null = null;
@@ -141,7 +144,7 @@ export class OpenCodeProvider implements AgentProvider {
         try {
           for await (const event of sseStream!) {
             if (destroyed) break;
-            mapOpenCodeEvent(sessionId, event, config.contextId, config.onEvent);
+            mapOpenCodeEvent(sessionId, event, config.contextId, config.onEvent, usage);
           }
         } catch {
           // SSE connection lost — non-critical, prompt() still returns final result
@@ -269,8 +272,19 @@ export function mapOpenCodeEvent(
   event: OpenCodeEvent,
   contextId: string,
   onEvent: AgentSessionConfig['onEvent'],
+  usage?: UsageTracker | null,
 ): void {
   switch (event.type) {
+    // Each step-finish part is one model call (tokens + USD cost, keyed by part id since the part
+    // can be sent again); the assistant message names the model.
+    case 'message.updated': {
+      const info = event.properties?.info;
+      if (usage && info?.sessionID === sessionId && info.role === 'assistant' && info.modelID) {
+        usage.model(info.providerID ? `${info.providerID}/${info.modelID}` : info.modelID);
+      }
+      break;
+    }
+
     case 'message.part.updated': {
       const { part, delta } = event.properties;
       if (part.sessionID !== sessionId) return;
@@ -311,6 +325,18 @@ export function mapOpenCodeEvent(
               content: state.error,
               timestamp: Date.now(),
             });
+          }
+          break;
+        }
+        case 'step-finish': {
+          const t = part.tokens;
+          if (usage && t) {
+            usage.call(part.id, {
+              inputTokens: t.input, outputTokens: t.output, reasoningTokens: t.reasoning,
+              cacheReadTokens: t.cache?.read, cacheWriteTokens: t.cache?.write, costUsd: part.cost,
+            });
+            usage.context(sumTokens(t.input, t.cache?.read, t.cache?.write, t.output));
+            usage.emit();
           }
           break;
         }

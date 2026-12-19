@@ -12,6 +12,7 @@ import { getToolDisplayName } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
 import { getSafeExtension, isAttachmentSizeValid, isPathWithinBoundary } from './validation.js';
+import { createUsageTracker } from './usage.js';
 import { writeFile, unlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -50,6 +51,11 @@ export class CodexProvider implements AgentProvider {
     if (!this.codex) {
       throw new Error('Codex client not initialized — call start() first');
     }
+
+    // turn.completed carries the turn's usage; cached tokens are part of input_tokens, so they move
+    // to cacheReadTokens. Codex reports no context window or cost.
+    const usage = createUsageTracker(config.onUsage);
+    usage?.model(this.modelOverride);
 
     const threadOptions = {
       ...(this.modelOverride ? { model: this.modelOverride } : {}),
@@ -126,6 +132,7 @@ export class CodexProvider implements AgentProvider {
       };
       error?: { message?: string };
       message?: string;
+      usage?: Record<string, unknown>;
     }
 
     async function processEvents(
@@ -198,6 +205,16 @@ export class CodexProvider implements AgentProvider {
             break;
 
           case 'turn.completed':
+            if (usage && event.usage) {
+              const u = event.usage;
+              const cached = typeof u.cached_input_tokens === 'number' ? u.cached_input_tokens : 0;
+              usage.call(undefined, {
+                inputTokens: typeof u.input_tokens === 'number' ? Math.max(0, u.input_tokens - cached) : undefined,
+                outputTokens: u.output_tokens, cacheReadTokens: u.cached_input_tokens,
+                cacheWriteTokens: u.cache_write_input_tokens, reasoningTokens: u.reasoning_output_tokens,
+              });
+              usage.emit();
+            }
             onEvent({
               id: uuid(), contextId, type: 'complete',
               content: 'Codex completed the task.',

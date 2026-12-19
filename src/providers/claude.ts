@@ -12,6 +12,7 @@ import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
 import { getSafeExtension, isAttachmentSizeValid } from './validation.js';
+import { createUsageTracker, sumTokens } from './usage.js';
 
 export interface ClaudeProviderOptions {
   model?: string;
@@ -100,6 +101,14 @@ export class ClaudeProvider implements AgentProvider {
     const spawnFn = this.spawnFn;
     let sessionId: string | null = config.resumeSessionId || null;
     let aborted = false;
+    // Tokens are summed from each assistant message (deduplicated by message id: the SDK repeats
+    // the message once per content block); the context is the latest main-loop message.
+    // total_cost_usd is cumulative for one query() and may carry the earlier turns of a resumed
+    // session, so a lower total means a fresh count (added), a higher one the same running count
+    // (only the difference is added).
+    const usage = createUsageTracker(config.onUsage);
+    let costTotal = 0;
+    let lastQueryCost = 0;
 
     // Mutex — Claude SDK doesn't support concurrent queries
     let queryLock: Promise<void> = Promise.resolve();
@@ -144,6 +153,18 @@ export class ClaudeProvider implements AgentProvider {
             break;
 
           case 'assistant':
+            if (usage && message.message?.usage) {
+              const u = message.message.usage;
+              usage.call(message.message.id, {
+                inputTokens: u.input_tokens, outputTokens: u.output_tokens,
+                cacheReadTokens: u.cache_read_input_tokens, cacheWriteTokens: u.cache_creation_input_tokens,
+              });
+              if (!message.parent_tool_use_id) {
+                usage.model(message.message.model);
+                usage.context(sumTokens(u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens, u.output_tokens));
+              }
+              usage.emit();
+            }
             if ('message' in message && message.message && 'content' in message.message) {
               const content = message.message.content;
               if (Array.isArray(content)) {
@@ -184,6 +205,20 @@ export class ClaudeProvider implements AgentProvider {
           }
 
           case 'result':
+            if (usage) {
+              const total = message.total_cost_usd;
+              // Crash/startup-error results may carry a zeroed total: skip it, keep the reference.
+              if (typeof total === 'number' && total > 0) {
+                costTotal += total >= lastQueryCost ? total - lastQueryCost : total;
+                lastQueryCost = total;
+                usage.cost(costTotal);
+              }
+              const windows = Object.values(message.modelUsage ?? {})
+                .map(m => m?.contextWindow)
+                .filter((w): w is number => typeof w === 'number' && w > 0);
+              if (windows.length) usage.context(undefined, Math.max(...windows));
+              usage.emit();
+            }
             if ('subtype' in message && message.subtype === 'success') {
               onEvent({
                 id: uuid(), contextId, type: 'complete',
