@@ -11,7 +11,7 @@ import type {
 import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
-import { getSafeExtension, isAttachmentSizeValid } from './validation.js';
+import { getSafeExtension, isAttachmentSizeValid, isPdfAttachmentSizeValid } from './validation.js';
 
 export interface ClaudeProviderOptions {
   model?: string;
@@ -26,7 +26,47 @@ type ClaudeImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/we
 type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: ClaudeImageMediaType; data: string } }
-  | { type: 'document'; source: { type: 'base64'; media_type: 'application/pdf'; data: string }; title?: string };
+  | DocumentBlock;
+
+type DocumentBlock = {
+  type: 'document';
+  source:
+    | { type: 'base64'; media_type: 'application/pdf'; data: string }
+    | { type: 'text'; media_type: 'text/plain'; data: string };
+  title?: string;
+};
+
+/**
+ * Map a base64 blob to a Claude `document` block. PDFs go as base64 PDF sources.
+ * Plain-text formats (.txt, .csv, .md) go as `text/plain` sources, as the Claude docs advise.
+ * Returns null for types Claude has no document source for.
+ */
+function toClaudeDocumentBlock(mediaType: string, data: string, title?: string): DocumentBlock | null {
+  const normalized = mediaType.toLowerCase().trim().split(';')[0];
+  let source: DocumentBlock['source'];
+  switch (normalized) {
+    case 'application/pdf':
+      if (!isPdfAttachmentSizeValid(data)) {
+        console.warn(`[claude-provider] rejected oversized attachment (${(data.length / 1024 / 1024).toFixed(1)}MB)`);
+        return null;
+      }
+      source = { type: 'base64', media_type: 'application/pdf', data };
+      break;
+    case 'text/plain':
+    case 'text/csv':
+    case 'text/markdown':
+      if (!isAttachmentSizeValid(data)) {
+        console.warn(`[claude-provider] rejected oversized attachment (${(data.length / 1024 / 1024).toFixed(1)}MB)`);
+        return null;
+      }
+      source = { type: 'text', media_type: 'text/plain', data: Buffer.from(data, 'base64').toString('utf8') };
+      break;
+    default:
+      console.warn(`[claude-provider] rejected attachment with unsupported MIME type: ${mediaType}`);
+      return null;
+  }
+  return { type: 'document', source, ...(title ? { title } : {}) };
+}
 
 function normalizeClaudeImageMediaType(mediaType: string): ClaudeImageMediaType | null {
   const normalized = mediaType.toLowerCase().trim().split(';')[0];
@@ -43,7 +83,7 @@ function normalizeClaudeImageMediaType(mediaType: string): ClaudeImageMediaType 
   }
 }
 
-/** Build Claude SDK content blocks from a prompt and optional image/PDF attachments. Exported for testing. */
+/** Build Claude SDK content blocks from a prompt and optional image and document attachments. Exported for testing. */
 export function buildContentBlocks(prompt: string, attachments?: AgentAttachment[]): ContentBlock[] {
   const content: ContentBlock[] = [];
   if (attachments) {
@@ -65,16 +105,9 @@ export function buildContentBlocks(prompt: string, attachments?: AgentAttachment
           type: 'image',
           source: { type: 'base64', media_type: mediaType, data: att.data },
         });
-      } else if (att.type === 'base64_blob' && att.data && att.mediaType?.toLowerCase().split(';')[0].trim() === 'application/pdf') {
-        if (!isAttachmentSizeValid(att.data)) {
-          console.warn(`[claude-provider] rejected oversized attachment (${(att.data.length / 1024 / 1024).toFixed(1)}MB)`);
-          continue;
-        }
-        content.push({
-          type: 'document',
-          source: { type: 'base64', media_type: 'application/pdf', data: att.data },
-          ...(att.displayName ? { title: att.displayName } : {}),
-        });
+      } else if (att.type === 'base64_blob' && att.data && att.mediaType) {
+        const block = toClaudeDocumentBlock(att.mediaType, att.data, att.displayName);
+        if (block) content.push(block);
       }
     }
   }
