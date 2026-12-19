@@ -161,7 +161,8 @@ export class CopilotProvider implements AgentProvider {
       : undefined;
 
     // Build permission handler: merge deny-list with consumer-provided hook
-    const onPermissionRequest = (req: PermissionRequest): PermissionRequestResult => {
+    // The consumer hook may answer later (a Promise): the Copilot SDK awaits the handler.
+    const onPermissionRequest = async (req: PermissionRequest): Promise<PermissionRequestResult> => {
       if (deniedTools.size > 0 && deniedTools.has(req.kind)) {
         return COPILOT_DENIED;
       }
@@ -170,7 +171,7 @@ export class CopilotProvider implements AgentProvider {
         return COPILOT_APPROVED;
       }
       if (consumerHooks?.onPermissionRequest) {
-        return toCopilotPermissionResult(consumerHooks.onPermissionRequest(req));
+        return toCopilotPermissionResult(await consumerHooks.onPermissionRequest({ ...req }));
       }
       return COPILOT_APPROVED;
     };

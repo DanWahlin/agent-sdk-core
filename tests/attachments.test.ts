@@ -272,12 +272,12 @@ describe('CopilotProvider image attachments', () => {
 
   it('should map legacy approved permission hooks to Copilot SDK approve-once decisions', async () => {
     const permissionHandler = await capturePermissionHandler('approved');
-    assert.deepEqual(permissionHandler({ kind: 'shell' }), { kind: 'approve-once' });
+    assert.deepEqual(await permissionHandler({ kind: 'shell' }), { kind: 'approve-once' });
   });
 
   it('should map legacy denied permission hooks to Copilot SDK reject decisions', async () => {
     const permissionHandler = await capturePermissionHandler('denied-by-rules');
-    assert.deepEqual(permissionHandler({ kind: 'shell' }), { kind: 'reject' });
+    assert.deepEqual(await permissionHandler({ kind: 'shell' }), { kind: 'reject' });
   });
 });
 

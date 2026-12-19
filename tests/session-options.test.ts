@@ -2,8 +2,8 @@ import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentEvent } from '../src/types/events.ts';
 
-// Per-session options: model, effort, MCP servers and permissions ('ask' | 'bypass').
-// The Claude SDK is replaced by a module mock.
+// Per-session options: model, effort, MCP servers, permissions ('ask' | 'bypass') and the
+// permission hook that may answer later. The Claude SDK is replaced by a module mock.
 
 const claudeQueries: any[] = [];
 mock.module('@anthropic-ai/claude-agent-sdk', {
@@ -18,7 +18,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', {
   },
 });
 
-const { ClaudeProvider } = await import('../src/providers/claude.ts');
+const { ClaudeProvider, shellPaths, claudeCanUseTool } = await import('../src/providers/claude.ts');
 const { CopilotProvider } = await import('../src/providers/copilot.ts');
 const { CodexProvider } = await import('../src/providers/codex.ts');
 const { OpenCodeProvider } = await import('../src/providers/opencode.ts');
@@ -58,10 +58,62 @@ describe('Claude per-session options', () => {
     const hooks = { onPermissionRequest: () => ({ kind: 'approved' as const }) };
     const ask = await optionsFor({ permissions: 'ask', hooks });
     assert.equal(ask.permissionMode, 'default');
+    assert.equal(typeof ask.canUseTool, 'function');
     const bypass = await optionsFor({ permissions: 'bypass', hooks });
     assert.equal(bypass.permissionMode, 'bypassPermissions');
     assert.equal(bypass.allowDangerouslySkipPermissions, true);
     assert.equal('canUseTool' in bypass, false);
+  });
+});
+
+describe('claudeCanUseTool', () => {
+  it('is undefined without a hook', () => {
+    assert.equal(claudeCanUseTool(undefined), undefined);
+  });
+
+  it('sends Bash as a shell request with the absolute paths it names', async () => {
+    const seen: any[] = [];
+    const can = claudeCanUseTool(async (req) => { seen.push(req); return { kind: 'approved' }; })!;
+    const input = { command: 'cat /etc/hosts > ~/out.txt' };
+    const answer = await can('Bash', input, { blockedPath: '/blocked' });
+    assert.deepEqual(answer, { behavior: 'allow', updatedInput: input });
+    assert.equal(seen[0].kind, 'shell');
+    assert.equal(seen[0].fullCommandText, input.command);
+    assert.deepEqual(seen[0].possiblePaths, ['/etc/hosts', '~/out.txt', '/blocked']);
+  });
+
+  it('maps edits to write and reads to read', async () => {
+    const seen: any[] = [];
+    const can = claudeCanUseTool((req) => { seen.push(req); return { kind: 'denied-by-rules' }; })!;
+    const denied = await can('Edit', { file_path: '/x/a.ts' }, {});
+    assert.equal(denied.behavior, 'deny');
+    await can('Grep', { path: '/x' }, {});
+    await can('WebFetch', {}, { blockedPath: '/y' });
+    assert.deepEqual(seen[0], { kind: 'write', toolName: 'Edit', fileName: '/x/a.ts', path: '/x/a.ts' });
+    assert.deepEqual(seen[1], { kind: 'read', toolName: 'Grep', path: '/x' });
+    assert.deepEqual(seen[2], { kind: 'WebFetch', toolName: 'WebFetch', path: '/y' });
+  });
+
+  it('denies when the hook throws', async () => {
+    const can = claudeCanUseTool(() => { throw new Error('boom'); })!;
+    assert.equal((await can('Bash', { command: 'ls' }, {})).behavior, 'deny');
+  });
+});
+
+describe('shellPaths', () => {
+  it('finds paths in words, assignments and redirections', () => {
+    assert.deepEqual(shellPaths('ls /a "/b c" VAR=/d --out=/e >/f'), ['/a', '/b c', '/d', '/e', '/f']);
+  });
+  it('ignores prose in quotes, comments and heredoc bodies', () => {
+    assert.deepEqual(shellPaths('git commit -m "fix a/b and /c later" # /comment'), []);
+    assert.deepEqual(shellPaths("cat <<EOF > /out\n/inside/body\nEOF\nls /after"), ['/out', '/after']);
+    assert.deepEqual(shellPaths('echo $((1<<2)) /x'), ['/x']);
+  });
+  it('scans code arguments loosely', () => {
+    assert.deepEqual(shellPaths(`sh -c 'rm -rf /tmp/x; cat /etc/y'`), ['/tmp/x', '/etc/y']);
+    assert.deepEqual(shellPaths(`awk '{print > "/out"}' f`), ['/out']);
+    assert.deepEqual(shellPaths('echo "$(cat /z)"'), ['/z']);
+    assert.deepEqual(shellPaths('echo "unterminated /p'), ['/p']);
   });
 });
 
@@ -107,14 +159,14 @@ describe('Copilot per-session options', () => {
     assert.equal('reasoningEffort' in seen[1], false);
   });
 
-  it('bypass approves without asking the hook', async () => {
+  it('awaits an async hook, and bypass approves without asking it', async () => {
     let handler: any;
     let asked = 0;
-    const hooks = { onPermissionRequest: () => { asked++; return { kind: 'denied-by-rules' as const }; } };
+    const hooks = { onPermissionRequest: async () => { asked++; return { kind: 'denied-by-rules' as const }; } };
     await copilotProvider(c => { handler = c.onPermissionRequest; }).createSession({ ...base, hooks });
-    assert.equal(handler({ kind: 'shell' }).kind, 'reject');
+    assert.equal((await handler({ kind: 'shell' })).kind, 'reject');
     await copilotProvider(c => { handler = c.onPermissionRequest; }).createSession({ ...base, hooks, permissions: 'bypass' });
-    assert.equal(handler({ kind: 'shell' }).kind, 'approve-once');
+    assert.equal((await handler({ kind: 'shell' })).kind, 'approve-once');
     assert.equal(asked, 1);
   });
 });

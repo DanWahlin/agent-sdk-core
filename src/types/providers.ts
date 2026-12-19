@@ -34,8 +34,10 @@ export interface AgentSessionMcpServer {
 export interface AgentSessionHooks {
   /** Intercept tool calls before execution (e.g., worktree path rewriting) */
   onPreToolUse?: (input: unknown) => unknown;
-  /** Handle permission requests (e.g., deny-lists) */
-  onPermissionRequest?: (request: { kind: string }) => { kind: 'approved' | 'denied-by-rules' };
+  /** Handle permission requests (e.g., deny-lists). May answer later (Promise): Copilot, Claude and ACP providers await it. */
+  onPermissionRequest?: (request: { kind: string; [key: string]: unknown }) =>
+    | { kind: 'approved' | 'denied-by-rules' }
+    | Promise<{ kind: 'approved' | 'denied-by-rules' }>;
 }
 
 export interface AgentSessionConfig {

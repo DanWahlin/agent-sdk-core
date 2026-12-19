@@ -1,10 +1,11 @@
 import { v4 as uuid } from 'uuid';
-import type { query as claudeQuery, PermissionMode, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { query as claudeQuery, CanUseTool, PermissionMode, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentType } from '../types/agents.js';
 import type {
   AgentProvider,
   AgentSession,
   AgentSessionConfig,
+  AgentSessionHooks,
   AgentResult,
   AgentAttachment,
 } from '../types/providers.js';
@@ -71,6 +72,156 @@ export function buildContentBlocks(prompt: string, attachments?: AgentAttachment
   return content;
 }
 
+/**
+ * Absolute paths a shell command names (`/x` or `~/x`), from a small shell scanner: a word counts
+ * when, after quote removal, it starts with `/` or `~/` (also right after `=`: `VAR=/x`, `--out=/x`),
+ * so redirection targets and quoted paths count, but a `/` inside quoted prose (a commit message,
+ * an echo) does not. Heredoc bodies and comments are data and are skipped. Text that is code for
+ * another shell or interpreter (`sh -c '...'`, `python -c "..."`, `node -e`, `eval`, an awk program,
+ * a here-string, `$(...)` or backticks inside double quotes, an unterminated quote) is scanned loosely: any `/x` after a
+ * blank, `=`, a quote, `(` , `,` or a redirection counts (over-flagging is the safe side).
+ */
+const LOOSE_PATH = /(?:^|[\s=<>'"(,])((?:~\/|\/)[^\s'"`;|&<>(),]*)/g;
+const WORD_PATH = /^(?:[^=\s]*=)?((?:~\/|\/)[\s\S]*)$/;
+const CODE_FLAG = /^(?:-[A-Za-z]*c|--command|eval|-e|--eval|-p|--print)$/;
+const AWK = /^[gmn]?awk$/;
+const DELIMITER = /^[A-Za-z_][\w-]*$/;
+
+/** Exported for testing. */
+export function shellPaths(command: string): string[] {
+  const s = command;
+  const out: string[] = [];
+  const loose = (text: string): void => { for (const m of text.matchAll(LOOSE_PATH)) out.push(m[1]); };
+  let i = 0;
+  let word: string | null = null; // current word, quotes removed
+  let wordLoose = false;
+  let cmd: string | null = null; // command name of the current simple command
+  let prev: string | null = null; // previous word of the current simple command
+  let wantDelim = false; // after `<<`: the next word is a heredoc delimiter
+  let hereString = false; // after `<<<`: the next word is shell input
+  const heredocs: string[] = [];
+  const codeArg = (): boolean => hereString || (prev !== null && CODE_FLAG.test(prev))
+    || (cmd !== null && AWK.test(cmd.split('/').pop()!));
+  const finish = (): void => {
+    if (word === null) return;
+    if (wantDelim) {
+      // `$((1<<2))` is arithmetic, not a heredoc.
+      if (DELIMITER.test(word)) heredocs.push(word);
+      wantDelim = false;
+    } else {
+      const m = WORD_PATH.exec(word);
+      if (m) out.push(m[1]);
+      else if (wordLoose) loose(word);
+      if (cmd === null) cmd = word;
+    }
+    prev = word;
+    word = null;
+    wordLoose = false;
+    hereString = false;
+  };
+  const reset = (): void => { finish(); cmd = null; prev = null; };
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\n') {
+      reset();
+      i++;
+      // Heredoc bodies start on the next line; skip them up to each terminator.
+      while (heredocs.length) {
+        const end = s.indexOf('\n', i);
+        const line = end === -1 ? s.slice(i) : s.slice(i, end);
+        i = end === -1 ? s.length : end + 1;
+        if (line.trim() === heredocs[0]) heredocs.shift();
+        if (end === -1) break;
+      }
+      continue;
+    }
+    if (c === ' ' || c === '\t' || c === '\r') { finish(); i++; continue; }
+    if (c === ';' || c === '|' || c === '&' || c === '(' || c === ')' || c === '`') { reset(); i++; continue; }
+    if (c === '<' || c === '>') {
+      finish();
+      if (s.startsWith('<<<', i)) { i += 3; hereString = true; }
+      else if (s.startsWith('<<', i)) { i += 2; if (s[i] === '-') i++; wantDelim = true; }
+      else i++;
+      continue;
+    }
+    if (c === '#' && word === null) {
+      const end = s.indexOf('\n', i);
+      i = end === -1 ? s.length : end;
+      continue;
+    }
+    if (c === '\\') {
+      if (s[i + 1] === '\n') { i += 2; continue; }
+      word = (word ?? '') + (s[i + 1] ?? '');
+      i += 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const start = i;
+      let text = '';
+      let closed = false;
+      i++;
+      while (i < s.length) {
+        const d = s[i];
+        if (d === c) { closed = true; i++; break; }
+        if (c === '"' && d === '\\' && i + 1 < s.length && '$`"\\\n'.includes(s[i + 1])) {
+          if (s[i + 1] !== '\n') text += s[i + 1];
+          i += 2;
+          continue;
+        }
+        text += d;
+        i++;
+      }
+      if (!closed) {
+        loose(s.slice(start));
+        word = null;
+        return out;
+      }
+      if (codeArg() || (c === '"' && (text.includes('$(') || text.includes('`')))) wordLoose = true;
+      word = (word ?? '') + text;
+      continue;
+    }
+    word = (word ?? '') + c;
+    i++;
+  }
+  finish();
+  return out;
+}
+
+type PermissionHook = NonNullable<AgentSessionHooks['onPermissionRequest']>;
+
+/**
+ * Routes the Claude Code permission prompts (Bash, edits outside the working directory, ...) to
+ * `hooks.onPermissionRequest`, in the copilot request shape (`kind` shell/read/write with
+ * `fullCommandText`/`possiblePaths`/`path`/`fileName`). Without the hook the prompt is denied. Absolute paths in a shell command become `possiblePaths`.
+ * Exported for testing.
+ */
+export function claudeCanUseTool(hook: PermissionHook | undefined): CanUseTool | undefined {
+  if (!hook) return undefined;
+  return async (toolName, input, options) => {
+    const request: { kind: string; [key: string]: unknown } = { kind: toolName, toolName };
+    const filePath = typeof input?.file_path === 'string' ? input.file_path
+      : typeof input?.notebook_path === 'string' ? input.notebook_path
+        : typeof input?.path === 'string' ? input.path : undefined;
+    if (toolName === 'Bash' || toolName === 'BashOutput') {
+      const command = typeof input?.command === 'string' ? input.command : '';
+      const paths = new Set(shellPaths(command));
+      if (options?.blockedPath) paths.add(options.blockedPath);
+      Object.assign(request, { kind: 'shell', fullCommandText: command, possiblePaths: [...paths] });
+    } else if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) {
+      Object.assign(request, { kind: 'write', fileName: filePath ?? options?.blockedPath, path: filePath ?? options?.blockedPath });
+    } else if (['Read', 'Glob', 'Grep', 'LS'].includes(toolName)) {
+      Object.assign(request, { kind: 'read', path: filePath ?? options?.blockedPath });
+    } else if (options?.blockedPath) {
+      request.path = options.blockedPath;
+    }
+    try {
+      const answer = await hook(request);
+      if (answer?.kind === 'approved') return { behavior: 'allow', updatedInput: input };
+    } catch { /* deny below */ }
+    return { behavior: 'deny', message: 'Permission denied by the consumer.' };
+  };
+}
+
 export class ClaudeProvider implements AgentProvider {
   readonly name: AgentType = 'claude';
   readonly displayName = 'Claude Code';
@@ -99,12 +250,13 @@ export class ClaudeProvider implements AgentProvider {
     const effort = config.effort;
     const mcpServers = config.mcpServers && Object.keys(config.mcpServers).length ? config.mcpServers : undefined;
     // Per-session permissions: 'bypass' skips every check (the SDK requires the explicit
-    // allowDangerouslySkipPermissions flag); 'ask' uses 'default' so edits ask too.
+    // allowDangerouslySkipPermissions flag); 'ask' uses 'default' so edits reach canUseTool too.
     const bypass = config.permissions === 'bypass';
     const permissionMode: PermissionMode = bypass ? 'bypassPermissions'
       : config.permissions === 'ask' ? 'default'
         : this.permissionMode;
     const spawnFn = this.spawnFn;
+    const canUseTool = bypass ? undefined : claudeCanUseTool(config.hooks?.onPermissionRequest);
     let sessionId: string | null = config.resumeSessionId || null;
     let aborted = false;
 
@@ -140,6 +292,7 @@ export class ClaudeProvider implements AgentProvider {
           systemPrompt: config.systemPrompt,
           ...(sessionId ? { resume: sessionId } : {}),
           ...(spawnFn ? { spawnClaudeCodeProcess: spawnFn } : {}),
+          ...(canUseTool ? { canUseTool } : {}),
         },
       });
 

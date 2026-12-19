@@ -318,7 +318,7 @@ const session = await provider.createSession({
   }],
   hooks: {                          // Optional — middleware injection
     onPreToolUse: (input) => input,
-    onPermissionRequest: (req) => ({ kind: 'approved' }),
+    onPermissionRequest: async (req) => ({ kind: 'approved' }), // may return a Promise
   },
   model: 'claude-sonnet-4-20250514', // Optional — model for this session only
   effort: 'high',                    // Optional — 'low' | 'medium' | 'high'
@@ -328,6 +328,8 @@ const session = await provider.createSession({
   permissions: 'ask',                // Optional — 'ask' | 'bypass'
 });
 ```
+
+Claude, Copilot, and the ACP providers await `onPermissionRequest`. Claude sends its permission prompts in the Copilot request shape: `kind: 'shell'` with `fullCommandText` and the absolute `possiblePaths` the command names, `kind: 'write'` or `'read'` with `path`. ACP requests carry the tool call `title` and `paths`. Without the hook, Claude denies the prompt.
 
 For inline binary payloads, pass `type: 'base64_blob'` with any valid MIME type, for example `application/pdf` or `application/octet-stream`. Copilot forwards these as native blobs. Hermes, OpenClaw, and Grok ACP convert them into embedded ACP resources. These ACP providers also accept `type: 'file'` attachments inside the configured working directory and convert them into embedded resources, while `local_image` is converted into an ACP image block.
 
