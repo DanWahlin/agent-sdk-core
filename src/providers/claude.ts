@@ -43,33 +43,7 @@ function normalizeClaudeImageMediaType(mediaType: string): ClaudeImageMediaType 
   }
 }
 
-/** Largest base64 PDF sent as a document block (a 10 MB file is about 13.4 MB in base64). */
-const MAX_PDF_BASE64 = 15 * 1024 * 1024;
-
-/**
- * A file attachment as a native Claude content block, or null when its type has none (the
- * attachment is then left out, as before). Today: PDF → `document` block. Add new types here.
- */
-function fileContentBlock(att: AgentAttachment): ContentBlock | null {
-  const mediaType = att.mediaType?.toLowerCase().split(';')[0].trim();
-  switch (mediaType) {
-    case 'application/pdf':
-      // The API reads the PDF's text and pages.
-      if (att.data!.length > MAX_PDF_BASE64) {
-        console.warn(`[claude-provider] rejected oversized PDF attachment (${(att.data!.length / 1024 / 1024).toFixed(1)}MB)`);
-        return null;
-      }
-      return {
-        type: 'document',
-        source: { type: 'base64', media_type: 'application/pdf', data: att.data! },
-        ...(att.displayName ? { title: att.displayName } : {}),
-      };
-    default:
-      return null;
-  }
-}
-
-/** Build Claude SDK content blocks from a prompt and optional image attachments. Exported for testing. */
+/** Build Claude SDK content blocks from a prompt and optional image/PDF attachments. Exported for testing. */
 export function buildContentBlocks(prompt: string, attachments?: AgentAttachment[]): ContentBlock[] {
   const content: ContentBlock[] = [];
   if (attachments) {
@@ -91,9 +65,16 @@ export function buildContentBlocks(prompt: string, attachments?: AgentAttachment
           type: 'image',
           source: { type: 'base64', media_type: mediaType, data: att.data },
         });
-      } else if (att.type === 'base64_blob' && att.data && att.mediaType) {
-        const block = fileContentBlock(att);
-        if (block) content.push(block);
+      } else if (att.type === 'base64_blob' && att.data && att.mediaType?.toLowerCase().split(';')[0].trim() === 'application/pdf') {
+        if (!isAttachmentSizeValid(att.data)) {
+          console.warn(`[claude-provider] rejected oversized attachment (${(att.data.length / 1024 / 1024).toFixed(1)}MB)`);
+          continue;
+        }
+        content.push({
+          type: 'document',
+          source: { type: 'base64', media_type: 'application/pdf', data: att.data },
+          ...(att.displayName ? { title: att.displayName } : {}),
+        });
       }
     }
   }

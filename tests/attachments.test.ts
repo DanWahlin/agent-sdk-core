@@ -2,6 +2,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentEvent } from '../src/types/events.ts';
 import type { AgentAttachment } from '../src/types/providers.ts';
+import { MAX_ATTACHMENT_SIZE } from '../src/providers/validation.ts';
 
 // ── Shared fixtures ──
 
@@ -368,6 +369,42 @@ describe('ClaudeProvider image attachments', () => {
 
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].type, 'text');
+  });
+});
+
+describe('ClaudeProvider PDF attachments', () => {
+  let buildContentBlocks: typeof import('../src/providers/claude.ts').buildContentBlocks;
+  const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+
+  beforeEach(async () => {
+    const mod = await import('../src/providers/claude.ts');
+    buildContentBlocks = mod.buildContentBlocks;
+  });
+
+  it('should include document content block for application/pdf base64_blob', () => {
+    const blocks = buildContentBlocks('read it', [
+      { type: 'base64_blob', data: pdf, mediaType: 'Application/PDF; charset=binary', displayName: 'spec.pdf' },
+      { type: 'base64_blob', data: pdf, mediaType: 'application/pdf' },
+    ]);
+
+    assert.deepEqual(blocks, [
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf }, title: 'spec.pdf' },
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf } },
+      { type: 'text', text: 'read it' },
+    ]);
+  });
+
+  it('should skip non-PDF blobs', () => {
+    const blocks = buildContentBlocks('x', [{ type: 'base64_blob', data: 'aGk=', mediaType: 'text/plain' }]);
+
+    assert.deepEqual(blocks, [{ type: 'text', text: 'x' }]);
+  });
+
+  it('should reject oversized PDF attachments', () => {
+    const oversized = 'A'.repeat(MAX_ATTACHMENT_SIZE + 1);
+    const blocks = buildContentBlocks('x', [{ type: 'base64_blob', data: oversized, mediaType: 'application/pdf' }]);
+
+    assert.deepEqual(blocks, [{ type: 'text', text: 'x' }]);
   });
 });
 

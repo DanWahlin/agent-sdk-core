@@ -323,7 +323,7 @@ const session = await provider.createSession({
 });
 ```
 
-For inline binary payloads, pass `type: 'base64_blob'` with any valid MIME type, for example `application/pdf` or `application/octet-stream`. Copilot forwards these as native blobs. Hermes, OpenClaw, and Grok ACP convert them into embedded ACP resources. These ACP providers also accept `type: 'file'` attachments inside the configured working directory and convert them into embedded resources, while `local_image` is converted into an ACP image block.
+For inline binary payloads, pass `type: 'base64_blob'` with any valid MIME type, for example `application/pdf` or `application/octet-stream`. Copilot forwards these as native blobs. Claude sends `application/pdf` blobs as native `document` content blocks and skips other blob types. Hermes, OpenClaw, and Grok ACP convert them into embedded ACP resources. These ACP providers also accept `type: 'file'` attachments inside the configured working directory and convert them into embedded resources, while `local_image` is converted into an ACP image block.
 
 ## ProgressAggregator
 
