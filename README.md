@@ -325,7 +325,7 @@ const session = await provider.createSession({
   mcpServers: {                      // Optional — remote MCP servers for this session
     docs: { type: 'http', url: 'http://localhost:3000/mcp' },
   },
-  permissions: 'ask',                // Optional — 'ask' | 'bypass'
+  permissions: 'ask',                // Optional — 'ask' | 'auto' (Claude only) | 'bypass'
 });
 ```
 

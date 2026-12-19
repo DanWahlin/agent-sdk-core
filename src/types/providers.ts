@@ -22,7 +22,7 @@ export interface AgentAttachment {
 export type AgentSessionEffort = 'low' | 'medium' | 'high';
 
 /** Per-session permission handling (see AgentSessionConfig.permissions). */
-export type AgentSessionPermissions = 'ask' | 'bypass';
+export type AgentSessionPermissions = 'ask' | 'auto' | 'bypass';
 
 /** Remote (Streamable HTTP) MCP server handed to one session. */
 export interface AgentSessionMcpServer {
@@ -65,6 +65,8 @@ export interface AgentSessionConfig {
   /**
    * Permission handling for this session only (Copilot, Claude, Codex, OpenCode). Omitted = the provider's default (hooks decide).
    * 'ask': the SDK raises every request it can (claude permissionMode 'default', so edits ask too).
+   * 'auto': claude only, Claude Code's auto mode (a classifier approves or denies each call and
+   * falls back to the onPermissionRequest hook when it cannot decide); other providers ignore it.
    * 'bypass': no prompts; each SDK's own bypass (claude bypassPermissions, codex approval never +
    * danger-full-access sandbox, copilot approves all, opencode answers every request 'once').
    */

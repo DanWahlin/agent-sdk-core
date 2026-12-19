@@ -66,6 +66,32 @@ describe('Claude per-session options', () => {
   });
 });
 
+describe("Claude permissions 'auto'", () => {
+  it("maps 'auto' to the SDK auto mode and keeps the hook for undecided calls", async () => {
+    claudeQueries.length = 0;
+    const hooks = { onPermissionRequest: () => ({ kind: 'approved' as const }) };
+    const session = await new ClaudeProvider().createSession({ ...base, permissions: 'auto', hooks });
+    await session.execute('go');
+    const opts = claudeQueries[0].options;
+    assert.equal(opts.permissionMode, 'auto');
+    assert.equal(typeof opts.canUseTool, 'function');
+    assert.equal('allowDangerouslySkipPermissions' in opts, false);
+  });
+
+  it("is ignored by codex (workspace sandbox) and copilot (hook decides)", async () => {
+    const threads: any[] = [];
+    const codex = new CodexProvider();
+    (codex as any).codex = { startThread: (o: any) => { threads.push(o); return { id: 't' }; } };
+    await codex.createSession({ ...base, permissions: 'auto' });
+    assert.equal(threads[0].sandboxMode, 'workspace-write');
+    let handler: any;
+    await copilotProvider(c => { handler = c.onPermissionRequest; }).createSession({
+      ...base, permissions: 'auto', hooks: { onPermissionRequest: () => ({ kind: 'denied-by-rules' }) },
+    });
+    assert.equal((await handler({ kind: 'shell' })).kind, 'reject');
+  });
+});
+
 describe('claudeCanUseTool', () => {
   it('is undefined without a hook', () => {
     assert.equal(claudeCanUseTool(undefined), undefined);
