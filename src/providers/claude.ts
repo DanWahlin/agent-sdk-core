@@ -1,6 +1,7 @@
 import { v4 as uuid } from 'uuid';
 import type { query as claudeQuery, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentType } from '../types/agents.js';
+import type { AgentEvent } from '../types/events.js';
 import type {
   AgentProvider,
   AgentSession,
@@ -71,6 +72,91 @@ export function buildContentBlocks(prompt: string, attachments?: AgentAttachment
   return content;
 }
 
+/** Tool use id → tool name and Bash command, kept across messages. */
+export type ClaudeToolUses = ReadonlyMap<string, { name: string; command?: string }>;
+
+/** A mapped event without id, contextId and timestamp (the session adds them). */
+export type ClaudeMappedEvent = Pick<AgentEvent, 'type' | 'content' | 'metadata'>;
+
+const TOOL_TEXT_LIMIT = 2000;
+const TOOL_OUTPUT_LINES = 50;
+
+function cutText(text: string): string {
+  return text.length > TOOL_TEXT_LIMIT ? `${text.slice(0, TOOL_TEXT_LIMIT - 1)}…` : text;
+}
+
+function cutValues(value: unknown): unknown {
+  if (typeof value === 'string') return cutText(value);
+  if (Array.isArray(value)) return value.map(cutValues);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cutValues(v)]));
+  }
+  return value;
+}
+
+function toolResultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map(part => (part?.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+type ClaudeBlock = {
+  type?: string;
+  text?: string;
+  id?: string;
+  name?: string;
+  input?: Record<string, unknown>;
+  tool_use_id?: string;
+  content?: unknown;
+  is_error?: boolean;
+};
+
+/**
+ * Map one Claude SDK `assistant` or `user` message to AgentEvents: text, tool calls
+ * (classified with classifyToolKind) and tool results (Bash output and errors).
+ * Returns the next tool use state; the given one is not changed. Exported for testing.
+ */
+export function mapClaudeMessage(
+  message: { type?: string; message?: { content?: unknown } },
+  toolUses: ClaudeToolUses,
+): { events: ClaudeMappedEvent[]; toolUses: ClaudeToolUses } {
+  const events: ClaudeMappedEvent[] = [];
+  const next = new Map(toolUses);
+  const content = message.message?.content;
+  if (!Array.isArray(content)) return { events, toolUses: next };
+
+  for (const block of content as ClaudeBlock[]) {
+    if (message.type === 'assistant' && block?.type === 'text' && block.text) {
+      events.push({ type: 'output', content: block.text });
+    } else if (message.type === 'assistant' && block?.type === 'tool_use' && typeof block.name === 'string') {
+      const input = block.input && typeof block.input === 'object' ? block.input : {};
+      const command = block.name === 'Bash' && typeof input.command === 'string' ? input.command : undefined;
+      const file = [input.file_path, input.notebook_path, input.path].find((v): v is string => typeof v === 'string' && !!v);
+      if (typeof block.id === 'string') next.set(block.id, { name: block.name, command });
+      events.push({
+        type: classifyToolKind(block.name),
+        content: `${block.name}: ${JSON.stringify(cutValues(input))}`,
+        metadata: { command: command ?? block.name, ...(file ? { file } : {}) },
+      });
+    } else if (message.type === 'user' && block?.type === 'tool_result') {
+      const use = typeof block.tool_use_id === 'string' ? next.get(block.tool_use_id) : undefined;
+      if (use) next.delete(block.tool_use_id!);
+      const text = toolResultText(block.content).trim();
+      const metadata = { command: use?.command ?? use?.name ?? 'tool' };
+      if (block.is_error === true) {
+        events.push({ type: 'command_output', content: `[tool error] ${use?.name ?? 'tool'}: ${cutText(text || 'error')}`, metadata });
+      } else if (use?.name === 'Bash') {
+        const tail = text.split('\n').slice(-TOOL_OUTPUT_LINES).join('\n');
+        events.push({ type: 'command_output', content: tail || '[no output]', metadata });
+      }
+    }
+  }
+  return { events, toolUses: next };
+}
+
 export class ClaudeProvider implements AgentProvider {
   readonly name: AgentType = 'claude';
   readonly displayName = 'Claude Code';
@@ -100,6 +186,7 @@ export class ClaudeProvider implements AgentProvider {
     const spawnFn = this.spawnFn;
     let sessionId: string | null = config.resumeSessionId || null;
     let aborted = false;
+    let toolUses: ClaudeToolUses = new Map();
 
     // Mutex — Claude SDK doesn't support concurrent queries
     let queryLock: Promise<void> = Promise.resolve();
@@ -144,20 +231,12 @@ export class ClaudeProvider implements AgentProvider {
             break;
 
           case 'assistant':
-            if ('message' in message && message.message && 'content' in message.message) {
-              const content = message.message.content;
-              if (Array.isArray(content)) {
-                for (const block of content) {
-                  if (block.type === 'text' && block.text) {
-                    onEvent({
-                      id: uuid(), contextId, type: 'output',
-                      content: block.text, timestamp: Date.now(),
-                    });
-                  }
-                }
-              }
-            }
+          case 'user': {
+            const mapped = mapClaudeMessage(message, toolUses);
+            toolUses = mapped.toolUses;
+            for (const event of mapped.events) onEvent({ id: uuid(), contextId, timestamp: Date.now(), ...event });
             break;
+          }
 
           case 'stream_event':
             if (message.event?.type === 'content_block_delta') {
@@ -170,18 +249,6 @@ export class ClaudeProvider implements AgentProvider {
               }
             }
             break;
-
-          case 'tool_progress': {
-            const toolName = message.tool_name;
-            const kind = classifyToolKind(toolName);
-            onEvent({
-              id: uuid(), contextId, type: kind,
-              content: `Tool: ${toolName}`,
-              timestamp: Date.now(),
-              metadata: { command: toolName },
-            });
-            break;
-          }
 
           case 'result':
             if ('subtype' in message && message.subtype === 'success') {
