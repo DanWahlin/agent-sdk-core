@@ -29,6 +29,8 @@ export interface AgentSessionMcpServer {
   type: 'http';
   url: string;
   headers?: Record<string, string>;
+  /** Claude only: load this server's tools up front instead of deferring them to tool search. */
+  alwaysLoad?: boolean;
 }
 
 export interface AgentSessionHooks {
@@ -60,6 +62,14 @@ export interface AgentSessionConfig {
    * its server with `mcp.add`, so they stay available to that server's other sessions.
    */
   mcpServers?: Record<string, AgentSessionMcpServer>;
+  /** Claude only: settings sources to load (SDK `settingSources`), e.g. ['project'] to skip user settings. */
+  settingSources?: Array<'user' | 'project' | 'local'>;
+  /** Claude only: use only the MCP servers given here, ignoring any other MCP configuration (SDK `strictMcpConfig`). */
+  strictMcpConfig?: boolean;
+  /** Claude only: settings overlay for this session (SDK `settings`), e.g. { autoMemoryEnabled: false }. */
+  settings?: Record<string, unknown>;
+  /** Claude only: built-in tools the model sees (SDK `tools`); not an approval list. */
+  tools?: string[];
   /**
    * Permission handling for this session only (Copilot, Claude, Codex, OpenCode). Omitted = the provider's default (hooks decide).
    * 'ask': the SDK raises every request it can (claude permissionMode 'default', so edits ask too).

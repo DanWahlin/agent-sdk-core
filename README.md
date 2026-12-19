@@ -326,6 +326,10 @@ const session = await provider.createSession({
     docs: { type: 'http', url: 'http://localhost:3000/mcp' },
   },
   permissions: 'ask',                // Optional — 'ask' | 'bypass'
+  settingSources: ['project'],       // Optional — Claude only: settings sources to load
+  strictMcpConfig: true,             // Optional — Claude only: ignore other MCP configuration
+  settings: { autoMemoryEnabled: false }, // Optional — Claude only: settings overlay
+  tools: ['Read', 'Edit', 'Bash'],   // Optional — Claude only: built-in tools the model sees
 });
 ```
 

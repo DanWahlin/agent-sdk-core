@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import type { query as claudeQuery, PermissionMode, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { query as claudeQuery, Options as ClaudeOptions, PermissionMode, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentType } from '../types/agents.js';
 import type {
   AgentProvider,
@@ -133,6 +133,10 @@ export class ClaudeProvider implements AgentProvider {
         options: {
           ...(model ? { model } : {}),
           ...(effort ? { effort } : {}),
+          ...(config.settingSources ? { settingSources: config.settingSources } : {}),
+          ...(config.strictMcpConfig ? { strictMcpConfig: true } : {}),
+          ...(config.settings && Object.keys(config.settings).length ? { settings: config.settings as ClaudeOptions['settings'] } : {}),
+          ...(config.tools ? { tools: config.tools } : {}),
           ...(mcpServers ? { mcpServers, allowedTools: Object.keys(mcpServers).map(name => `mcp__${name}`) } : {}),
           cwd: config.workingDirectory,
           permissionMode,
