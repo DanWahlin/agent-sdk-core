@@ -320,6 +320,7 @@ const session = await provider.createSession({
     onPreToolUse: (input) => input,
     onPermissionRequest: (req) => ({ kind: 'approved' }),
   },
+  serializeTurns: true,             // Optional — send() rejects when its turn fails; Codex/Copilot run one turn at a time
 });
 ```
 

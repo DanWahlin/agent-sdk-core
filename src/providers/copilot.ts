@@ -198,6 +198,7 @@ export class CopilotProvider implements AgentProvider {
 
     let unsubscribe: (() => void) | null = null;
     let lastSessionError: string | undefined;
+    let abortCount = 0; // an abort wins over a failed `serializeTurns` follow-up
 
     /** Convert AgentAttachments to Copilot SDK attachments, using native blobs for inline data. */
     function toCopilotAttachments(
@@ -286,26 +287,31 @@ export class CopilotProvider implements AgentProvider {
 
       async send(message: string, attachments?: AgentAttachment[]): Promise<void> {
         const copilotAttachments = toCopilotAttachments(attachments);
+        const abortsBefore = abortCount;
         try {
           await session.sendAndWait({
             prompt: message,
             ...(copilotAttachments.length ? { attachments: copilotAttachments } : {}),
           }, 2_147_483_647); // no timeout
         } catch (err: unknown) {
+          if (config.serializeTurns && abortCount !== abortsBefore) return;
           const msg = err instanceof Error ? err.message : String(err);
           const diag = formatDiagnostic(diagnoseError('copilot', msg, config.workingDirectory));
           config.onEvent({
             id: uuid(), contextId: config.contextId, type: 'error',
             content: `Copilot SDK error: ${diag}`, timestamp: Date.now(),
           });
+          if (config.serializeTurns) throw err;
         }
       },
 
       async abort(): Promise<void> {
+        abortCount++;
         try { await session.abort(); } catch { /* ignore */ }
       },
 
       async destroy(): Promise<void> {
+        abortCount++;
         if (unsubscribe) {
           unsubscribe();
           unsubscribe = null;
@@ -314,7 +320,36 @@ export class CopilotProvider implements AgentProvider {
       },
     };
 
-    return agentSession;
+    if (!config.serializeTurns) return agentSession;
+
+    // With `serializeTurns`: one turn at a time; a turn queued before an abort never starts.
+    let turnTail: Promise<unknown> = Promise.resolve();
+    let generation = 0;
+    let closed = false;
+    const enqueueTurn = <T>(turn: () => Promise<T>, discarded: T): Promise<T> => {
+      const own = generation;
+      const run = turnTail.then(() => (own === generation ? turn() : discarded));
+      turnTail = run.then(() => {}, () => {});
+      return run;
+    };
+    const { execute, send, abort, destroy } = agentSession;
+    return Object.assign(agentSession, {
+      execute: (...args: Parameters<AgentSession['execute']>) =>
+        enqueueTurn<AgentResult>(() => execute.apply(agentSession, args), { status: 'failed', error: 'Execution aborted' }),
+      send: (...args: Parameters<AgentSession['send']>) => {
+        if (closed) throw new Error('Copilot session is closed');
+        return enqueueTurn<void>(() => send.apply(agentSession, args), undefined);
+      },
+      abort: () => {
+        generation++;
+        return abort.call(agentSession);
+      },
+      destroy: () => {
+        closed = true;
+        generation++;
+        return destroy.call(agentSession);
+      },
+    });
   }
 }
 
