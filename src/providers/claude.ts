@@ -125,6 +125,8 @@ export class ClaudeProvider implements AgentProvider {
         prompt: messageGenerator,
         options: {
           ...(model ? { model } : {}),
+          // Fast mode is a flag-tier settings overlay; without it the SDK reports fast mode off.
+          ...(config.fastMode ? { settings: { fastMode: true } } : {}),
           cwd: config.workingDirectory,
           permissionMode,
           systemPrompt: config.systemPrompt,

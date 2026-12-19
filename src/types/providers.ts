@@ -38,6 +38,8 @@ export interface AgentSessionConfig {
   attachments?: AgentAttachment[];
   /** Optional hooks for middleware injection */
   hooks?: AgentSessionHooks;
+  /** Claude fast mode for this session (SDK settings overlay `fastMode: true`); other providers ignore it. */
+  fastMode?: boolean;
 }
 
 export interface AgentSession {
