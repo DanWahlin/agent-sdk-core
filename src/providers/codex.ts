@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import type { Codex } from '@openai/codex-sdk';
+import type { Codex, ThreadOptions } from '@openai/codex-sdk';
 import type { AgentType } from '../types/agents.js';
 import type {
   AgentProvider,
@@ -29,6 +29,7 @@ export class CodexProvider implements AgentProvider {
   readonly model: string;
 
   private codex: Codex | null = null;
+  private CodexClass: typeof Codex | null = null;
   private modelOverride?: string;
 
   constructor(options?: CodexProviderOptions) {
@@ -38,6 +39,7 @@ export class CodexProvider implements AgentProvider {
 
   async start(): Promise<void> {
     const { Codex } = await importOptionalPeer<typeof import('@openai/codex-sdk')>('Codex', '@openai/codex-sdk');
+    this.CodexClass = Codex;
     this.codex = new Codex();
     console.log(`[codex-provider] SDK initialized (model: ${this.model})`);
   }
@@ -51,23 +53,42 @@ export class CodexProvider implements AgentProvider {
       throw new Error('Codex client not initialized — call start() first');
     }
 
-    const threadOptions = {
-      ...(this.modelOverride ? { model: this.modelOverride } : {}),
+    const sessionModel = config.model || this.modelOverride;
+
+    // Codex reads MCP servers from CLI config, so a session with its own servers gets its own client.
+    // The servers handed to a session are trusted by the consumer: their tools are pre-approved
+    // (codex exec cancels any MCP call that would ask for approval).
+    let codex = this.codex;
+    if (config.mcpServers && Object.keys(config.mcpServers).length && this.CodexClass) {
+      const mcpServers = Object.fromEntries(Object.entries(config.mcpServers).map(([name, server]) => [name, {
+        url: server.url,
+        ...(server.headers ? { http_headers: server.headers } : {}),
+        default_tools_approval_mode: 'approve',
+      }]));
+      codex = new this.CodexClass({ config: { mcp_servers: mcpServers } });
+    }
+
+    const threadOptions: ThreadOptions = {
+      ...(sessionModel ? { model: sessionModel } : {}),
+      ...(config.effort ? { modelReasoningEffort: config.effort } : {}),
       workingDirectory: config.workingDirectory,
       skipGitRepoCheck: true,
-      sandboxMode: 'workspace-write' as const,
+      // Per-session 'bypass': no approvals and no sandbox.
+      ...(config.permissions === 'bypass'
+        ? { sandboxMode: 'danger-full-access' as const, approvalPolicy: 'never' as const }
+        : { sandboxMode: 'workspace-write' as const }),
     };
 
     let thread;
     if (config.resumeSessionId) {
       try {
-        thread = this.codex.resumeThread(config.resumeSessionId, threadOptions);
+        thread = codex.resumeThread(config.resumeSessionId, threadOptions);
       } catch {
         console.log('[codex-provider] resume failed, starting new thread');
-        thread = this.codex.startThread(threadOptions);
+        thread = codex.startThread(threadOptions);
       }
     } else {
-      thread = this.codex.startThread(threadOptions);
+      thread = codex.startThread(threadOptions);
     }
 
     let abortController: AbortController | null = null;
