@@ -30,7 +30,7 @@ Currently used by three projects: [copilot-kanban-agent](https://github.com/DanW
 - **Unified Provider Interface** — Single `AgentProvider`/`AgentSession` API that works across Copilot, Claude Code, Codex, OpenCode, Hermes, OpenClaw, and Grok
 - **Rich Event Stream** — 11 granular `AgentEvent` types (thinking, output, command, command_output, file_read, file_write, file_edit, tool_call, test_result, error, complete) with metadata for files, diffs, commands, replacement deltas, and test results
 - **Session Resume** — Continue previous agent sessions via `resumeSessionId` (Copilot `resumeSession()`, Codex `resumeThread()`, Claude `resume` option, OpenCode `session.get()`)
-- **Image/Attachment Support** — Pass screenshots, inline binary payloads, and files via a unified `AgentAttachment` type on both `execute()` and `send()` calls. Copilot accepts native blob/file attachments, Claude accepts native image blocks, Codex accepts local image inputs, and Hermes/OpenClaw/Grok ACP accept images plus file/blob resources. Config-level attachments merge with first-call per-message attachments.
+- **Image/Attachment Support** — Pass screenshots, inline binary payloads, and files via a unified `AgentAttachment` type on both `execute()` and `send()` calls. Copilot accepts native blob/file attachments, Claude accepts native image and document blocks, Codex accepts local image inputs, and Hermes/OpenClaw/Grok ACP accept images plus file/blob resources. Config-level attachments merge with first-call per-message attachments.
 - **Middleware Hooks** — Inject `onPreToolUse` (e.g., worktree path rewriting) and `onPermissionRequest` (e.g., tool deny-lists) without modifying provider code
 - **Agent Detection** — `detectAgents()` checks which CLI tools are installed and available on the system
 - **Progress Aggregator** — Batches events over a configurable interval and produces TTS-friendly summaries ("Reading 3 files", "All 5 tests passing")
@@ -228,7 +228,7 @@ const provider = new ClaudeProvider({
 });
 ```
 
-Features: async generator streaming, multimodal image support (base64), query lock for concurrency, session resume.
+Features: async generator streaming, multimodal image and document support (base64 images, PDFs, plain text), query lock for concurrency, session resume.
 
 ### CodexProvider
 
@@ -323,7 +323,7 @@ const session = await provider.createSession({
 });
 ```
 
-For inline binary payloads, pass `type: 'base64_blob'` with any valid MIME type, for example `application/pdf` or `application/octet-stream`. Copilot forwards these as native blobs. Hermes, OpenClaw, and Grok ACP convert them into embedded ACP resources. These ACP providers also accept `type: 'file'` attachments inside the configured working directory and convert them into embedded resources, while `local_image` is converted into an ACP image block.
+For inline binary payloads, pass `type: 'base64_blob'` with any valid MIME type, for example `application/pdf` or `application/octet-stream`. Copilot forwards these as native blobs. Claude sends blobs as native [`document` content blocks](https://platform.claude.com/docs/en/build-with-claude/pdf-support): `application/pdf` as a base64 PDF source (up to `MAX_PDF_ATTACHMENT_SIZE`, 32MB encoded), and `text/plain`, `text/csv`, and `text/markdown` as a UTF-8 `text/plain` source, as the [Claude docs](https://platform.claude.com/docs/en/build-with-claude/files#working-with-other-file-formats) advise for plain-text files. Claude skips other blob types with a warning. Hermes, OpenClaw, and Grok ACP convert them into embedded ACP resources. These ACP providers also accept `type: 'file'` attachments inside the configured working directory and convert them into embedded resources, while `local_image` is converted into an ACP image block.
 
 ## ProgressAggregator
 

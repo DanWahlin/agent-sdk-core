@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isPathWithinBoundary, getSafeExtension, isAttachmentSizeValid, isAbsolutePath, MAX_ATTACHMENT_SIZE } from '../src/providers/validation.ts';
+import { isPathWithinBoundary, getSafeExtension, isAttachmentSizeValid, isPdfAttachmentSizeValid, isAbsolutePath, MAX_ATTACHMENT_SIZE, MAX_PDF_ATTACHMENT_SIZE } from '../src/providers/validation.ts';
 
 describe('isPathWithinBoundary', () => {
   it('should accept paths within boundary', () => {
@@ -74,6 +74,20 @@ describe('isAttachmentSizeValid', () => {
   it('should accept attachments at exactly the limit', () => {
     const exact = 'A'.repeat(MAX_ATTACHMENT_SIZE);
     assert.equal(isAttachmentSizeValid(exact), true);
+  });
+});
+
+describe('isPdfAttachmentSizeValid', () => {
+  it('should accept PDFs above the shared attachment limit', () => {
+    assert.equal(isPdfAttachmentSizeValid('A'.repeat(MAX_ATTACHMENT_SIZE + 1)), true);
+  });
+
+  it('should accept PDFs at exactly the limit', () => {
+    assert.equal(isPdfAttachmentSizeValid('A'.repeat(MAX_PDF_ATTACHMENT_SIZE)), true);
+  });
+
+  it('should reject oversized PDFs', () => {
+    assert.equal(isPdfAttachmentSizeValid('A'.repeat(MAX_PDF_ATTACHMENT_SIZE + 1)), false);
   });
 });
 

@@ -56,5 +56,5 @@ export { buildOpenClawAcpArgs, createOpenClawEnvironment, buildOpenClawAcpPrompt
 export { buildGrokAcpArgs, createGrokEnvironment, buildGrokAcpPromptBlocks } from './providers/grok.js';
 export { buildOpenClawDeviceAuthPayloadV3, extractOpenClawText, mapOpenClawChatEvent } from './providers/openclaw-gateway.js';
 export { mapOpenCodeEvent } from './providers/opencode.js';
-export { MAX_ATTACHMENT_SIZE, isAbsolutePath } from './providers/validation.js';
+export { MAX_ATTACHMENT_SIZE, MAX_PDF_ATTACHMENT_SIZE, isAbsolutePath } from './providers/validation.js';
 export { LOCAL_IMAGE_MIME_TYPES as OPENCLAW_GATEWAY_LOCAL_IMAGE_MIME_TYPES } from './providers/openclaw-gateway.js';

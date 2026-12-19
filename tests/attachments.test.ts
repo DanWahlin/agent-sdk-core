@@ -2,6 +2,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentEvent } from '../src/types/events.ts';
 import type { AgentAttachment } from '../src/types/providers.ts';
+import { MAX_ATTACHMENT_SIZE, MAX_PDF_ATTACHMENT_SIZE } from '../src/providers/validation.ts';
 
 // ── Shared fixtures ──
 
@@ -368,6 +369,75 @@ describe('ClaudeProvider image attachments', () => {
 
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].type, 'text');
+  });
+});
+
+describe('ClaudeProvider document attachments', () => {
+  let buildContentBlocks: typeof import('../src/providers/claude.ts').buildContentBlocks;
+  const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+
+  beforeEach(async () => {
+    const mod = await import('../src/providers/claude.ts');
+    buildContentBlocks = mod.buildContentBlocks;
+  });
+
+  it('should include document content block for application/pdf base64_blob', () => {
+    const blocks = buildContentBlocks('read it', [
+      { type: 'base64_blob', data: pdf, mediaType: 'Application/PDF; charset=binary', displayName: 'spec.pdf' },
+      { type: 'base64_blob', data: pdf, mediaType: 'application/pdf' },
+    ]);
+
+    assert.deepEqual(blocks, [
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf }, title: 'spec.pdf' },
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf } },
+      { type: 'text', text: 'read it' },
+    ]);
+  });
+
+  it('should include plain-text document blocks for text, CSV, and Markdown blobs', () => {
+    const encode = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+    const blocks = buildContentBlocks('read them', [
+      { type: 'base64_blob', data: encode('olá'), mediaType: 'text/plain; charset=utf-8', displayName: 'notes.txt' },
+      { type: 'base64_blob', data: encode('a,b\n1,2'), mediaType: 'text/csv' },
+      { type: 'base64_blob', data: encode('# Title'), mediaType: 'Text/Markdown', displayName: 'README.md' },
+    ]);
+
+    assert.deepEqual(blocks, [
+      { type: 'document', source: { type: 'text', media_type: 'text/plain', data: 'olá' }, title: 'notes.txt' },
+      { type: 'document', source: { type: 'text', media_type: 'text/plain', data: 'a,b\n1,2' } },
+      { type: 'document', source: { type: 'text', media_type: 'text/plain', data: '# Title' }, title: 'README.md' },
+      { type: 'text', text: 'read them' },
+    ]);
+  });
+
+  it('should skip blobs with no Claude document source', () => {
+    const blocks = buildContentBlocks('x', [
+      { type: 'base64_blob', data: 'aGk=', mediaType: 'application/octet-stream' },
+      { type: 'base64_blob', data: 'aGk=', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+    ]);
+
+    assert.deepEqual(blocks, [{ type: 'text', text: 'x' }]);
+  });
+
+  it('should accept PDFs above the shared limit up to the PDF limit', () => {
+    const large = 'A'.repeat(MAX_ATTACHMENT_SIZE + 1);
+    const blocks = buildContentBlocks('x', [{ type: 'base64_blob', data: large, mediaType: 'application/pdf' }]);
+
+    assert.equal(blocks[0].type, 'document');
+  });
+
+  it('should reject oversized text documents', () => {
+    const oversized = 'A'.repeat(MAX_ATTACHMENT_SIZE + 1);
+    const blocks = buildContentBlocks('x', [{ type: 'base64_blob', data: oversized, mediaType: 'text/plain' }]);
+
+    assert.deepEqual(blocks, [{ type: 'text', text: 'x' }]);
+  });
+
+  it('should reject oversized PDF attachments', () => {
+    const oversized = 'A'.repeat(MAX_PDF_ATTACHMENT_SIZE + 1);
+    const blocks = buildContentBlocks('x', [{ type: 'base64_blob', data: oversized, mediaType: 'application/pdf' }]);
+
+    assert.deepEqual(blocks, [{ type: 'text', text: 'x' }]);
   });
 });
 

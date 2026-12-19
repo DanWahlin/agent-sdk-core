@@ -3,6 +3,9 @@ import { resolve } from 'path';
 /** Maximum base64 attachment size (10MB encoded ≈ 7.5MB decoded) */
 export const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 
+/** Maximum base64 PDF attachment size (32MB encoded ≈ 24MB decoded), within Claude's request size limit */
+export const MAX_PDF_ATTACHMENT_SIZE = 32 * 1024 * 1024;
+
 /** Allowed image MIME types and their file extensions */
 const ALLOWED_IMAGE_TYPES: Record<string, string> = {
   'image/png': 'png',
@@ -36,6 +39,13 @@ export function getSafeExtension(mediaType: string): string | null {
  */
 export function isAttachmentSizeValid(base64Data: string): boolean {
   return base64Data.length <= MAX_ATTACHMENT_SIZE;
+}
+
+/**
+ * Validate PDF attachment size. Returns true if within limits.
+ */
+export function isPdfAttachmentSizeValid(base64Data: string): boolean {
+  return base64Data.length <= MAX_PDF_ATTACHMENT_SIZE;
 }
 
 /**
