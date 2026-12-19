@@ -27,7 +27,7 @@
     "build": "tsc -b",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run build",
-    "test": "node --import tsx/esm --test tests/types.test.ts tests/tool-classification.test.ts tests/progress.test.ts tests/validation.test.ts tests/diagnostics.test.ts tests/peer-deps.test.ts tests/package-hygiene.test.ts tests/ws-client.test.ts tests/ws-server.test.ts tests/ws-security.test.ts tests/opencode.test.ts tests/hermes.test.ts tests/openclaw-acp.test.ts tests/openclaw-acp-live.test.ts tests/openclaw.test.ts tests/openclaw-live.test.ts tests/grok.test.ts tests/attachments.test.ts",
+    "test": "node --experimental-test-module-mocks --import tsx/esm --test tests/types.test.ts tests/tool-classification.test.ts tests/progress.test.ts tests/validation.test.ts tests/diagnostics.test.ts tests/peer-deps.test.ts tests/package-hygiene.test.ts tests/ws-client.test.ts tests/ws-server.test.ts tests/ws-security.test.ts tests/opencode.test.ts tests/hermes.test.ts tests/openclaw-acp.test.ts tests/openclaw-acp-live.test.ts tests/openclaw.test.ts tests/openclaw-live.test.ts tests/grok.test.ts tests/attachments.test.ts tests/session-options.test.ts tests/claude-context-options.test.ts",
     "test:e2e": "node --import tsx/esm --test tests/e2e.test.ts",
     "test:all": "node --import tsx/esm --test tests/*.test.ts"
   },

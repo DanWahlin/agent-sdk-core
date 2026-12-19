@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import type { query as claudeQuery, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { query as claudeQuery, Options as ClaudeOptions, PermissionMode, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentType } from '../types/agents.js';
 import type {
   AgentProvider,
@@ -95,8 +95,15 @@ export class ClaudeProvider implements AgentProvider {
   }
 
   async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-    const model = this.modelOverride;
-    const permissionMode = this.permissionMode;
+    const model = config.model || this.modelOverride;
+    const effort = config.effort;
+    const mcpServers = config.mcpServers && Object.keys(config.mcpServers).length ? config.mcpServers : undefined;
+    // Per-session permissions: 'bypass' skips every check (the SDK requires the explicit
+    // allowDangerouslySkipPermissions flag); 'ask' uses 'default' so edits ask too.
+    const bypass = config.permissions === 'bypass';
+    const permissionMode: PermissionMode = bypass ? 'bypassPermissions'
+      : config.permissions === 'ask' ? 'default'
+        : this.permissionMode;
     const spawnFn = this.spawnFn;
     let sessionId: string | null = config.resumeSessionId || null;
     let aborted = false;
@@ -125,8 +132,15 @@ export class ClaudeProvider implements AgentProvider {
         prompt: messageGenerator,
         options: {
           ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
+          ...(config.settingSources ? { settingSources: config.settingSources } : {}),
+          ...(config.strictMcpConfig ? { strictMcpConfig: true } : {}),
+          ...(config.settings && Object.keys(config.settings).length ? { settings: config.settings as ClaudeOptions['settings'] } : {}),
+          ...(config.tools ? { tools: config.tools } : {}),
+          ...(mcpServers ? { mcpServers, allowedTools: Object.keys(mcpServers).map(name => `mcp__${name}`) } : {}),
           cwd: config.workingDirectory,
           permissionMode,
+          ...(bypass ? { allowDangerouslySkipPermissions: true } : {}),
           systemPrompt: config.systemPrompt,
           ...(sessionId ? { resume: sessionId } : {}),
           ...(spawnFn ? { spawnClaudeCodeProcess: spawnFn } : {}),
