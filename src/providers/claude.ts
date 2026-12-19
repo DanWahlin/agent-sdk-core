@@ -9,6 +9,7 @@ import type {
   AgentResult,
   AgentAttachment,
 } from '../types/providers.js';
+import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
 import { getSafeExtension, isAttachmentSizeValid } from './validation.js';
@@ -71,10 +72,10 @@ export function buildContentBlocks(prompt: string, attachments?: AgentAttachment
   return content;
 }
 
-/** Tool_use_id → tool name and Bash command, kept across messages. */
+/** Tool use id → tool name and Bash command, kept across messages. */
 export type ClaudeToolUses = ReadonlyMap<string, { name: string; command?: string }>;
 
-/** An event mapped from a Claude message, before the session adds id, contextId and timestamp. */
+/** A mapped event without id, contextId and timestamp (the session adds them). */
 export type ClaudeMappedEvent = Pick<AgentEvent, 'type' | 'content' | 'metadata'>;
 
 const TOOL_TEXT_LIMIT = 2000;
@@ -95,88 +96,61 @@ function cutValues(value: unknown): unknown {
 
 function toolResultText(content: unknown): string {
   if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map(part => (part && part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
-      .filter(Boolean)
-      .join('\n');
-  }
-  return '';
+  if (!Array.isArray(content)) return '';
+  return content
+    .map(part => (part?.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .filter(Boolean)
+    .join('\n');
 }
 
-function firstString(input: Record<string, unknown>, keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = input?.[key];
-    if (typeof value === 'string' && value) return value;
-  }
-  return undefined;
-}
+type ClaudeBlock = {
+  type?: string;
+  text?: string;
+  id?: string;
+  name?: string;
+  input?: Record<string, unknown>;
+  tool_use_id?: string;
+  content?: unknown;
+  is_error?: boolean;
+};
 
 /**
- * Pure mapping of one Claude SDK message (`assistant` or `user`) to AgentEvents. `text` blocks
- * become `output`; `tool_use` blocks become `command`/`file_read`/`file_write`/`file_edit`/
- * `tool_call` with `<label>: <JSON input>` content (each string value of the input cut to 2000
- * characters); a Bash `tool_result` becomes `command_output` with the last 50 lines, and any
- * `tool_result` with `is_error` becomes `[tool error] <name>: <text>`. `toolUses` maps
- * tool_use_id → { name, command } across messages: it is never changed; the next state comes back
- * as `toolUses` (filled by `tool_use`, emptied by `tool_result`). `metadata.command`/`metadata.file`
- * come from the original input; only the values in the content JSON are cut. The events carry no
- * id, contextId nor timestamp (the session adds them). No tool event has empty content.
+ * Map one Claude SDK `assistant` or `user` message to AgentEvents: text, tool calls
+ * (classified with classifyToolKind) and tool results (Bash output and errors).
+ * Returns the next tool use state; the given one is not changed. Exported for testing.
  */
 export function mapClaudeMessage(
-  message: unknown,
+  message: { type?: string; message?: { content?: unknown } },
   toolUses: ClaudeToolUses,
 ): { events: ClaudeMappedEvent[]; toolUses: ClaudeToolUses } {
   const events: ClaudeMappedEvent[] = [];
   const next = new Map(toolUses);
-  const push = (type: ClaudeMappedEvent['type'], content: string, metadata?: ClaudeMappedEvent['metadata']): void => {
-    if (!content || !content.trim()) return;
-    events.push({ type, content, ...(metadata ? { metadata } : {}) });
-  };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const msg = message as any;
-  const content: unknown = msg?.message?.content;
+  const content = message.message?.content;
   if (!Array.isArray(content)) return { events, toolUses: next };
 
-  if (msg.type === 'assistant') {
-    for (const block of content) {
-      if (block?.type === 'text' && block.text) {
-        events.push({ type: 'output', content: block.text }); // blank text is kept: only tool events drop blank content
-      } else if (block?.type === 'tool_use' && typeof block.name === 'string') {
-        const name: string = block.name;
-        const input: Record<string, unknown> = block.input && typeof block.input === 'object' ? block.input : {};
-        const json = JSON.stringify(cutValues(input)) ?? '{}';
-        const command = name === 'Bash' && typeof input.command === 'string' ? input.command : undefined;
-        if (typeof block.id === 'string') next.set(block.id, { name, command });
-        if (name === 'Bash') {
-          push('command', `bash: ${json}`, command !== undefined ? { command } : undefined);
-        } else if (['Read', 'Glob', 'Grep', 'LS'].includes(name)) {
-          const file = firstString(input, ['file_path', 'path', 'pattern']);
-          push('file_read', `${name}: ${json}`, file ? { file } : undefined);
-        } else if (name === 'Write') {
-          const file = firstString(input, ['file_path']);
-          push('file_write', `write: ${json}`, file ? { file } : undefined);
-        } else if (['Edit', 'MultiEdit', 'NotebookEdit'].includes(name)) {
-          const file = firstString(input, ['file_path', 'notebook_path']);
-          push('file_edit', `${name}: ${json}`, file ? { file } : undefined);
-        } else {
-          push('tool_call', `${name}: ${json}`);
-        }
-      }
-    }
-  } else if (msg.type === 'user') {
-    for (const block of content) {
-      if (block?.type !== 'tool_result') continue;
+  for (const block of content as ClaudeBlock[]) {
+    if (message.type === 'assistant' && block?.type === 'text' && block.text) {
+      events.push({ type: 'output', content: block.text });
+    } else if (message.type === 'assistant' && block?.type === 'tool_use' && typeof block.name === 'string') {
+      const input = block.input && typeof block.input === 'object' ? block.input : {};
+      const command = block.name === 'Bash' && typeof input.command === 'string' ? input.command : undefined;
+      const file = [input.file_path, input.notebook_path, input.path].find((v): v is string => typeof v === 'string' && !!v);
+      if (typeof block.id === 'string') next.set(block.id, { name: block.name, command });
+      events.push({
+        type: classifyToolKind(block.name),
+        content: `${block.name}: ${JSON.stringify(cutValues(input))}`,
+        metadata: { command: command ?? block.name, ...(file ? { file } : {}) },
+      });
+    } else if (message.type === 'user' && block?.type === 'tool_result') {
       const use = typeof block.tool_use_id === 'string' ? next.get(block.tool_use_id) : undefined;
-      if (use) next.delete(block.tool_use_id);
-      const text = toolResultText(block.content);
-      const metadata = use?.command !== undefined ? { command: use.command } : undefined;
+      if (use) next.delete(block.tool_use_id!);
+      const text = toolResultText(block.content).trim();
+      const metadata = { command: use?.command ?? use?.name ?? 'tool' };
       if (block.is_error === true) {
-        push('command_output', `[tool error] ${use?.name ?? 'tool'}: ${cutText(text.trim() || 'error')}`, metadata);
+        events.push({ type: 'command_output', content: `[tool error] ${use?.name ?? 'tool'}: ${cutText(text || 'error')}`, metadata });
       } else if (use?.name === 'Bash') {
-        const lines = text.replace(/\s+$/, '').split('\n');
-        const tail = lines.slice(-TOOL_OUTPUT_LINES).join('\n');
-        push('command_output', tail.trim() ? tail : '[no output]', metadata);
+        const tail = text.split('\n').slice(-TOOL_OUTPUT_LINES).join('\n');
+        events.push({ type: 'command_output', content: tail || '[no output]', metadata });
       }
     }
   }
@@ -184,9 +158,6 @@ export function mapClaudeMessage(
 }
 
 export class ClaudeProvider implements AgentProvider {
-  /** The pure Claude message → AgentEvent mapping (mapClaudeMessage), exposed for contract tests. */
-  static mapMessage = mapClaudeMessage;
-
   readonly name: AgentType = 'claude';
   readonly displayName = 'Claude Code';
   readonly model: string;
@@ -215,7 +186,7 @@ export class ClaudeProvider implements AgentProvider {
     const spawnFn = this.spawnFn;
     let sessionId: string | null = config.resumeSessionId || null;
     let aborted = false;
-    let toolUses: ClaudeToolUses = new Map(); // tool_use_id → { name, command } (state of mapClaudeMessage)
+    let toolUses: ClaudeToolUses = new Map();
 
     // Mutex — Claude SDK doesn't support concurrent queries
     let queryLock: Promise<void> = Promise.resolve();
@@ -277,10 +248,6 @@ export class ClaudeProvider implements AgentProvider {
                 });
               }
             }
-            break;
-
-          case 'tool_progress':
-            // No event; the tool_use/tool_result events show the call.
             break;
 
           case 'result':
