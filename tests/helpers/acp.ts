@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { mkdir, symlink, writeFile } from 'fs/promises';
+import { mkdir, realpath, symlink, writeFile } from 'fs/promises';
 import { PassThrough } from 'stream';
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
@@ -106,6 +106,8 @@ export async function assertAcpAttachmentBlocks(
     { type: 'file', path: filePath, mediaType: 'text/plain', displayName: 'context.txt' },
     { type: 'base64_blob', data: blobData, mediaType: 'application/pdf', displayName: 'spec.pdf' },
   ], '/tmp/project');
+  // Providers resolve file attachments to their real path; /tmp is a symlink to /private/tmp on macOS.
+  const realFilePath = await realpath(filePath);
 
   assert.deepEqual(blocks, [
     { type: 'text', text: '[Screenshot]' },
@@ -116,7 +118,7 @@ export async function assertAcpAttachmentBlocks(
     {
       type: 'resource',
       resource: {
-        uri: `file://${filePath}`,
+        uri: `file://${realFilePath}`,
         blob: Buffer.from(options.fileContent).toString('base64'),
         mimeType: 'text/plain',
       },
