@@ -331,7 +331,11 @@ export class AcpCliProviderBase implements AgentProvider {
     const toolCall = params.toolCall;
     emitAcpToolUpdate(session.config, toolCall, this.config.providerLabel);
     const hookKind = mapAcpToolKindToPermissionKind(toolCall.kind);
-    const decision = session.config.hooks?.onPermissionRequest?.({ kind: hookKind }) ?? { kind: 'denied-by-rules' as const };
+    const decision = (await session.config.hooks?.onPermissionRequest?.({
+      kind: hookKind,
+      ...(toolCall.title ? { title: toolCall.title } : {}),
+      ...(Array.isArray(toolCall.locations) ? { paths: toolCall.locations.map(l => l?.path).filter(Boolean) } : {}),
+    })) ?? { kind: 'denied-by-rules' as const };
     const preferredKinds = decision.kind === 'approved'
       ? ['allow_once', 'allow_always']
       : ['reject_once', 'reject_always'];

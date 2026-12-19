@@ -96,9 +96,25 @@ export class OpenCodeProvider implements AgentProvider {
     }
 
     const client = this.client;
-    const model = this.providerID && this.modelID
+    let model = this.providerID && this.modelID
       ? { providerID: this.providerID, modelID: this.modelID }
       : undefined;
+    if (config.model) {
+      const [providerID, ...rest] = config.model.split('/');
+      model = rest.length ? { providerID, modelID: rest.join('/') } : model;
+      if (!rest.length) console.warn(`[opencode-provider] session model '${config.model}' is not 'provider/model'; keeping the default`);
+    }
+    // OpenCode models expose effort as named variants (e.g. 'low' | 'medium' | 'high').
+    const variant = config.effort;
+    if (config.mcpServers) {
+      for (const [name, server] of Object.entries(config.mcpServers)) {
+        try {
+          await client.mcp.add({ body: { name, config: { type: 'remote', url: server.url, enabled: true, ...(server.headers ? { headers: server.headers } : {}) } } });
+        } catch (err: unknown) {
+          console.warn(`[opencode-provider] could not add MCP server '${name}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
 
     // Create or resume session
     let sessionId: string;
@@ -141,6 +157,16 @@ export class OpenCodeProvider implements AgentProvider {
         try {
           for await (const event of sseStream!) {
             if (destroyed) break;
+            // Per-session 'bypass': answer each permission request of this session at once
+            // (v1 'permission.updated', v2 'permission.asked'; both carry id + sessionID).
+            const raw = event as { type?: string; properties?: { sessionID?: string; id?: string } };
+            if (config.permissions === 'bypass' && (raw.type === 'permission.updated' || raw.type === 'permission.asked')
+              && raw.properties?.sessionID === sessionId && raw.properties?.id) {
+              const permissionID = raw.properties.id;
+              client.postSessionIdPermissionsPermissionId({ path: { id: sessionId, permissionID }, body: { response: 'once' } })
+                .catch((err: unknown) => console.warn(`[opencode-provider] could not approve permission ${permissionID}: ${err instanceof Error ? err.message : String(err)}`));
+              continue;
+            }
             mapOpenCodeEvent(sessionId, event, config.contextId, config.onEvent);
           }
         } catch {
@@ -168,6 +194,7 @@ export class OpenCodeProvider implements AgentProvider {
             path: { id: sessionId },
             body: {
               ...(model ? { model } : {}),
+              ...(variant ? { variant } : {}),
               parts: [{ type: 'text', text: prompt }],
               ...(isFirstPrompt && config.systemPrompt ? { system: config.systemPrompt } : {}),
             },
@@ -216,6 +243,7 @@ export class OpenCodeProvider implements AgentProvider {
             path: { id: sessionId },
             body: {
               ...(model ? { model } : {}),
+              ...(variant ? { variant } : {}),
               parts: [{ type: 'text', text: message }],
             },
           });
