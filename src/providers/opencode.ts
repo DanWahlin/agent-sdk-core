@@ -14,6 +14,9 @@ import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
 
+/** Error shape of a failed prompt (HTTP error body or `info.error` of the message). */
+type OpenCodeFailure = { name?: string; data?: { message?: string } };
+
 export interface OpenCodeProviderOptions {
   /** Model in "providerID/modelID" format (e.g., "anthropic/claude-sonnet-4-20250514") */
   model?: string;
@@ -153,6 +156,7 @@ export class OpenCodeProvider implements AgentProvider {
     }
 
     let isFirstPrompt = true;
+    let abortCount = 0; // Stop/timeout win over a failed `serializeTurns` follow-up
 
     const agentSession: AgentSession = {
       get sessionId() {
@@ -211,6 +215,7 @@ export class OpenCodeProvider implements AgentProvider {
         if (attachments?.length) {
           console.warn('[opencode-provider] attachments are not supported by OpenCode — they will be ignored');
         }
+        const abortsBefore = abortCount;
         try {
           const result = await client.session.prompt({
             path: { id: sessionId },
@@ -219,24 +224,34 @@ export class OpenCodeProvider implements AgentProvider {
               parts: [{ type: 'text', text: message }],
             },
           });
+          // With `serializeTurns`, an HTTP error (`result.error`) or a failed message rejects.
+          const failure = config.serializeTurns ? (result.error ?? result.data?.info?.error) as OpenCodeFailure | undefined : undefined;
+          if (failure) {
+            throw new Error(failure.data?.message || failure.name
+              || (result.response?.status ? `HTTP ${result.response.status}` : 'OpenCode request failed'));
+          }
           if (!hasSse && result.data?.parts) {
             emitPartsAsEvents(result.data.parts, sessionId, config.contextId, config.onEvent);
           }
         } catch (err: unknown) {
+          if (config.serializeTurns && abortCount !== abortsBefore) return;
           const msg = err instanceof Error ? err.message : String(err);
           const diag = formatDiagnostic(diagnoseError('opencode', msg, config.workingDirectory));
           config.onEvent({
             id: uuid(), contextId: config.contextId, type: 'error',
             content: `OpenCode SDK error: ${diag}`, timestamp: Date.now(),
           });
+          if (config.serializeTurns) throw err;
         }
       },
 
       async abort(): Promise<void> {
+        abortCount++;
         try { await client.session.abort({ path: { id: sessionId } }); } catch { /* ignore */ }
       },
 
       async destroy(): Promise<void> {
+        abortCount++;
         destroyed = true;
         if (sseAbortController) {
           sseAbortController.abort();

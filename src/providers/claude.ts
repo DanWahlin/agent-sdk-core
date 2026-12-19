@@ -100,6 +100,8 @@ export class ClaudeProvider implements AgentProvider {
     const spawnFn = this.spawnFn;
     let sessionId: string | null = config.resumeSessionId || null;
     let aborted = false;
+    let sawResult = false; // the last query got a `result` message (send rejects without one)
+    let resultError: string | undefined; // the last query's `result` was `success` with is_error (send rejects with it)
 
     // Mutex — Claude SDK doesn't support concurrent queries
     let queryLock: Promise<void> = Promise.resolve();
@@ -117,6 +119,8 @@ export class ClaudeProvider implements AgentProvider {
       contextId: string,
     ): Promise<AgentResult> {
       let result: AgentResult = { status: 'complete' };
+      sawResult = false;
+      resultError = undefined;
       const { query } = await importOptionalPeer<typeof import('@anthropic-ai/claude-agent-sdk')>('Claude Code', '@anthropic-ai/claude-agent-sdk');
       const contentBlocks = buildContentBlocks(prompt, attachments);
       const messageGenerator = createMessageGenerator(contentBlocks) as Parameters<typeof claudeQuery>[0]['prompt'];
@@ -184,7 +188,11 @@ export class ClaudeProvider implements AgentProvider {
           }
 
           case 'result':
+            sawResult = true;
             if ('subtype' in message && message.subtype === 'success') {
+              if (message.is_error === true) {
+                resultError = typeof message.result === 'string' && message.result.trim() ? message.result : 'claude query failed';
+              }
               onEvent({
                 id: uuid(), contextId, type: 'complete',
                 content: 'Claude Code completed the task.',
@@ -236,9 +244,14 @@ export class ClaudeProvider implements AgentProvider {
         if (!sessionId) {
           throw new Error('Claude session not initialized — execute() must be called first');
         }
+        // With `serializeTurns`, send rejects when the query fails or throws (the lock is
+        // released either way); without it send resolves after the error event.
         await withLock(async () => {
+          // A send queued behind a stopped/timed-out turn opens no query.
+          if (config.serializeTurns && aborted) throw new Error('Execution aborted');
+          let result: AgentResult | undefined;
           try {
-            await runQuery(message, attachments, config.onEvent, config.contextId);
+            result = await runQuery(message, attachments, config.onEvent, config.contextId);
           } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             const diag = formatDiagnostic(diagnoseError('claude', msg, config.workingDirectory));
@@ -246,7 +259,13 @@ export class ClaudeProvider implements AgentProvider {
               id: uuid(), contextId: config.contextId, type: 'error',
               content: `Claude SDK error: ${diag}`, timestamp: Date.now(),
             });
+            if (config.serializeTurns) throw err;
+            return;
           }
+          if (!config.serializeTurns) return;
+          if (result?.status === 'failed') throw new Error(result.error || 'claude query failed');
+          if (!sawResult) throw new Error('claude query failed');
+          if (resultError !== undefined) throw new Error(resultError);
         });
       },
 
