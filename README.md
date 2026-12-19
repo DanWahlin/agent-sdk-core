@@ -311,6 +311,7 @@ const session = await provider.createSession({
   onEvent: (event) => {},           // Required — receives AgentEvent stream
   repoPath: '/original/repo',       // Optional — for worktree rewriting
   resumeSessionId: 'prev-session',  // Optional — resume prior session
+  fastMode: true,                   // Optional — Claude fast mode (other providers ignore it)
   attachments: [{                   // Optional — images/files
     type: 'base64_image',
     data: '...',
