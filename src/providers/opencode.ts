@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createUsageTracker, sumTokens, type UsageTracker } from './usage.js';
 import { v4 as uuid } from 'uuid';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { Event as OpenCodeEvent, Part as OpenCodePart } from '@opencode-ai/sdk';
@@ -14,6 +13,7 @@ import type {
 import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
+import { createUsageTracker, sumTokens, type UsageTracker } from './usage.js';
 
 export interface OpenCodeProviderOptions {
   /** Model in "providerID/modelID" format (e.g., "anthropic/claude-sonnet-4-20250514") */
@@ -123,10 +123,11 @@ export class OpenCodeProvider implements AgentProvider {
       sessionId = created.data.id;
     }
 
+    const usage = createUsageTracker(config.onUsage);
+
     // Subscribe to SSE for real-time events
     let sseStream: AsyncGenerator<OpenCodeEvent> | null = null;
     let sseLoopDone: Promise<void> | null = null;
-    const usage = createUsageTracker(config.onUsage);
     let sseAbortController: AbortController | null = null;
     let hasSse = false;
     let destroyed = false;

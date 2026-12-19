@@ -8,11 +8,11 @@ import type {
   AgentResult,
   AgentAttachment,
 } from '../types/providers.js';
-import { createUsageTracker } from './usage.js';
 import { getToolDisplayName } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
 import { getSafeExtension, isAttachmentSizeValid, isPathWithinBoundary } from './validation.js';
+import { createUsageTracker } from './usage.js';
 import { writeFile, unlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';

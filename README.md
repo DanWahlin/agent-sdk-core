@@ -320,6 +320,7 @@ const session = await provider.createSession({
     onPreToolUse: (input) => input,
     onPermissionRequest: (req) => ({ kind: 'approved' }),
   },
+  onUsage: (usage) => {},           // Optional — running token usage/cost totals
 });
 ```
 

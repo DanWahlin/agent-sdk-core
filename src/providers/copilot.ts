@@ -16,11 +16,11 @@ import type {
   AgentResult,
   AgentAttachment,
 } from '../types/providers.js';
-import { createUsageTracker, type UsageTracker } from './usage.js';
 import { classifyToolKind } from './tool-classification.js';
 import { diagnoseError, formatDiagnostic } from './diagnostics.js';
 import { importOptionalPeer } from './peer-deps.js';
 import { getSafeExtension, isAttachmentSizeValid, isPathWithinBoundary } from './validation.js';
+import { createUsageTracker, type UsageTracker } from './usage.js';
 
 export interface CopilotProviderOptions {
   model?: string;
@@ -328,20 +328,18 @@ export class CopilotProvider implements AgentProvider {
  * so it is not reported.
  */
 function trackCopilotUsage(usage: UsageTracker, event: SessionEvent): void {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const e = event as any;
-  if (e?.type === 'assistant.usage' && e.data) {
-    const d = e.data;
-    const cacheRead = typeof d.cacheReadTokens === 'number' ? d.cacheReadTokens : 0;
-    usage.call(d.apiCallId || e.id, {
+  if (event.type === 'assistant.usage') {
+    const d = event.data;
+    const cacheRead = d.cacheReadTokens ?? 0;
+    usage.call(d.apiCallId || event.id, {
       inputTokens: typeof d.inputTokens === 'number' ? Math.max(0, d.inputTokens - cacheRead) : undefined,
       outputTokens: d.outputTokens, cacheReadTokens: d.cacheReadTokens,
       cacheWriteTokens: d.cacheWriteTokens, reasoningTokens: d.reasoningTokens,
     });
-    if (!e.agentId) usage.model(d.model);
+    if (!event.agentId) usage.model(d.model);
     usage.emit();
-  } else if (e?.type === 'session.usage_info' && e.data) {
-    usage.context(e.data.currentTokens, e.data.tokenLimit);
+  } else if (event.type === 'session.usage_info') {
+    usage.context(event.data.currentTokens, event.data.tokenLimit);
     usage.emit();
   }
 }

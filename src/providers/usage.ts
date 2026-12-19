@@ -8,7 +8,7 @@ import type { AgentUsageReport } from '../types/providers.js';
  */
 
 type CallField = 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'reasoningTokens' | 'costUsd';
-export type CallUsage = Partial<Record<CallField, unknown>>;
+type CallUsage = Partial<Record<CallField, unknown>>;
 
 const FIELDS: readonly CallField[] = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'costUsd'];
 
