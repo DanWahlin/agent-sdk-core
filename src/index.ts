@@ -20,6 +20,9 @@ export type {
   AgentSession,
   AgentSessionConfig,
   AgentSessionHooks,
+  AgentSessionEffort,
+  AgentSessionMcpServer,
+  AgentSessionPermissions,
   AgentAttachment,
   AgentResult,
 } from './types/providers.js';

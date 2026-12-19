@@ -165,14 +165,29 @@ export class CopilotProvider implements AgentProvider {
       if (deniedTools.size > 0 && deniedTools.has(req.kind)) {
         return COPILOT_DENIED;
       }
+      // Per-session 'bypass': every request is approved without asking the hook.
+      if (config.permissions === 'bypass') {
+        return COPILOT_APPROVED;
+      }
       if (consumerHooks?.onPermissionRequest) {
         return toCopilotPermissionResult(consumerHooks.onPermissionRequest(req));
       }
       return COPILOT_APPROVED;
     };
 
-    const sessionConfig = {
-      ...(this.modelOverride ? { model: this.modelOverride } : {}),
+    const sessionModel = config.model || this.modelOverride;
+    const sessionMcpServers = config.mcpServers && Object.keys(config.mcpServers).length
+      ? Object.fromEntries(Object.entries(config.mcpServers).map(([name, server]) => [name, {
+          type: 'http' as const,
+          url: server.url,
+          ...(server.headers ? { headers: server.headers } : {}),
+          tools: ['*'],
+        }]))
+      : undefined;
+    const sessionConfig: SessionConfig = {
+      ...(sessionModel ? { model: sessionModel } : {}),
+      ...(config.effort ? { reasoningEffort: config.effort } : {}),
+      ...(sessionMcpServers ? { mcpServers: sessionMcpServers } : {}),
       streaming: true,
       workingDirectory: config.workingDirectory,
       systemMessage: {
@@ -183,17 +198,30 @@ export class CopilotProvider implements AgentProvider {
       ...(hooks ? { hooks } : {}),
     };
 
+    const client = this.client;
+    // Models without reasoning-effort support reject the field: retry once without it.
+    async function openSession(open: (c: SessionConfig) => Promise<CopilotSession>): Promise<CopilotSession> {
+      try {
+        return await open(sessionConfig);
+      } catch (err: unknown) {
+        if (!sessionConfig.reasoningEffort) throw err;
+        console.warn(`[copilot-provider] reasoningEffort '${sessionConfig.reasoningEffort}' rejected, retrying without it: ${err instanceof Error ? err.message : String(err)}`);
+        delete sessionConfig.reasoningEffort;
+        return await open(sessionConfig);
+      }
+    }
+
     let session: CopilotSession;
     if (config.resumeSessionId) {
       try {
-        session = await this.client.resumeSession(config.resumeSessionId, sessionConfig);
+        session = await openSession(c => client.resumeSession(config.resumeSessionId!, c));
       } catch {
         // Session expired or not found — fall back to new session
         console.log('[copilot-provider] resume failed, creating new session');
-        session = await this.client.createSession(sessionConfig);
+        session = await openSession(c => client.createSession(c));
       }
     } else {
-      session = await this.client.createSession(sessionConfig);
+      session = await openSession(c => client.createSession(c));
     }
 
     let unsubscribe: (() => void) | null = null;

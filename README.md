@@ -320,6 +320,12 @@ const session = await provider.createSession({
     onPreToolUse: (input) => input,
     onPermissionRequest: (req) => ({ kind: 'approved' }),
   },
+  model: 'claude-sonnet-4-20250514', // Optional — model for this session only
+  effort: 'high',                    // Optional — 'low' | 'medium' | 'high'
+  mcpServers: {                      // Optional — remote MCP servers for this session
+    docs: { type: 'http', url: 'http://localhost:3000/mcp' },
+  },
+  permissions: 'ask',                // Optional — 'ask' | 'bypass'
 });
 ```
 
